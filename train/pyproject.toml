@@ -1,0 +1,25 @@
+[project]
+name = "omok-train"
+version = "0.1.0"
+description = "Omok policy CNN training (PyTorch)"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=2.0",
+    "omok-rules",
+    "pyside6-essentials>=6.12.1",
+    "torch>=2.9",
+    "tqdm>=4.66",
+]
+
+# RTX 50 시리즈(Blackwell)는 CUDA 12.8 이상 빌드가 필요 → PyTorch CUDA 인덱스 사용
+[tool.uv.sources]
+torch = { index = "pytorch-cu130" }
+omok-rules = { path = "../omok_rules/python", editable = true }
+
+[[tool.uv.index]]
+name = "pytorch-cu130"
+url = "https://download.pytorch.org/whl/cu130"
+explicit = true
+
+[tool.uv]
+package = false

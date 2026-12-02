@@ -1,0 +1,13 @@
+[workspace]
+resolver = "2"
+members = ["core", "python", "wasm"]
+# `cargo test` 는 순수 Rust 로직만 대상으로 한다 (python / wasm 은 각자 도구로 빌드)
+default-members = ["core"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+
+[profile.release]
+lto = true
+codegen-units = 1

@@ -1,0 +1,31 @@
+from typing import Sequence, Union
+
+Board = Union[Sequence[int], Sequence[Sequence[int]]]
+"""길이 225 의 1차원 리스트 (인덱스 = y*15+x) 또는 15x15 리스트 (board[y][x]). 흑 1, 백 -1, 빈칸 0."""
+
+BLACK: int
+WHITE: int
+EMPTY: int
+SIZE: int
+
+def check_win(board: Board, x: int, y: int) -> bool:
+    """(x, y) 의 돌로 승리했는지. 흑은 정확히 5목, 백은 5목 이상. (x, y) 가 빈칸이면 ValueError."""
+
+def check_33(board: Board, x: int, y: int) -> bool:
+    """흑 3-3 패턴인지 (백이면 False)."""
+
+def check_44(board: Board, x: int, y: int) -> bool:
+    """흑 4-4 패턴인지 (한 줄 4-4 포함, 백이면 False)."""
+
+def check_overline(board: Board, x: int, y: int) -> bool:
+    """흑 장목(6목 이상)인지 (백이면 False)."""
+
+def is_forbidden(board: Board, x: int, y: int) -> bool:
+    """흑 금수인지: 장목 / 4-4 / 3-3 중 하나이고 5목이 아님 (백이면 False)."""
+
+def win_points(board: Board, color: int) -> list[tuple[int, int]]:
+    """color(1 흑 / -1 백) 가 한 수에 이길 수 있는 칸 [(x, y), ...]."""
+
+def find_vcf(board: Board, attacker: int, max_depth: int = 20, max_nodes: int = 200_000) -> list[tuple[int, int]] | None:
+    """attacker 차례의 VCF(연속 사로 이기는) 수순. 짝수 번째 = 공격 수, 홀수 번째 = 강제 방어. 없으면 None.
+    첫 원소가 지금 둘 수. 흑 공격자는 금수를 두지 않고, 흑 방어자가 금수 자리를 막아야 하면 공격 성공으로 본다."""

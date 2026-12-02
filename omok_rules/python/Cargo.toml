@@ -1,0 +1,14 @@
+[package]
+name = "omok-rules-python"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lib]
+name = "omok_rules"
+crate-type = ["cdylib"]
+
+[dependencies]
+omok-rules-core = { path = "../core" }
+# abi3-py39: CPython 안정 ABI 로 빌드 → wheel 하나로 3.9 ~ 3.14 (및 이후 버전) 모두 동작
+pyo3 = { version = "0.30.1", features = ["abi3-py39"] }

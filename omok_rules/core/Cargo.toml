@@ -1,0 +1,8 @@
+[package]
+name = "omok-rules-core"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+# 순수 Rust 판정 로직 (pyo3 / wasm-bindgen 의존성 없음)
+[dependencies]

@@ -1,0 +1,13 @@
+[package]
+name = "omok-rules-wasm"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+omok-rules-core = { path = "../core" }
+# wasm-bindgen-cli 버전과 정확히 맞아야 함 (scratch/.tools 에 0.2.93 설치)
+wasm-bindgen = "=0.2.93"

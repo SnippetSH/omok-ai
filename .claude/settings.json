@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "deny": [
+      "Edit(/ref/**)",
+      "Write(/ref/**)",
+      "NotebookEdit(/ref/**)"
+    ]
+  }
+}
