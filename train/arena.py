@@ -9,6 +9,7 @@
 사용 (train 폴더에서)
     uv run python arena.py --model models/20261203_222538 --openings 10 --time 0.5
     uv run python arena.py --model models/A --model-b models/B --b-mcts      # 모델끼리 비교 (둘 다 탐색)
+    uv run python arena.py --model models/A --model-b models/B --no-mcts     # 모델끼리 비교 (둘 다 탐색 없음)
 """
 from __future__ import annotations
 
@@ -56,6 +57,7 @@ def main() -> None:
     p.add_argument("--model", default=None, help="A 의 export 폴더 (기본: models/ 의 최신)")
     p.add_argument("--model-b", default=None, help="B 의 export 폴더 (기본: A 와 같음)")
     p.add_argument("--b-mcts", action="store_true", help="B 도 탐색 사용 (기본: B 는 탐색 없음)")
+    p.add_argument("--no-mcts", action="store_true", help="A 도 탐색 없음 (둘 다 규칙 엔진 + 모델 수 — 모델끼리 비교)")
     p.add_argument("--openings", type=int, default=10, help="오프닝 수 (판 수 = 오프닝 × 2)")
     p.add_argument("--opening-plies", type=int, default=4, help="오프닝으로 미리 두는 수")
     p.add_argument("--time", type=float, default=0.5, help="탐색 시간 (초/수)")
@@ -65,6 +67,7 @@ def main() -> None:
 
     dir_a = Path(args.model) if args.model else latest_export(Path(__file__).parent / "models")
     a, b = AI(dir_a), AI(Path(args.model_b) if args.model_b else dir_a)
+    a.use_mcts = a.use_mcts and not args.no_mcts
     b.use_mcts = args.b_mcts and b.search is not None
     for ai in (a, b):
         ai.temperature = 0.0

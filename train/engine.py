@@ -19,7 +19,8 @@ from pathlib import Path
 import omok_rules as rules
 import torch
 
-from model import load_exported, predict
+from model import predict
+from model_resnet import load_exported  # 구조 파일의 arch 에 따라 OmokCNN / OmokResNet 을 만든다
 from search import Result, Search, near_cells
 
 N = 15
