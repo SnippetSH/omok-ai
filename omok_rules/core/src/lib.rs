@@ -237,6 +237,41 @@ pub fn is_forbidden(b: &Board, x: usize, y: usize) -> Result<bool, RuleError> {
     Ok(c == BLACK && forbidden_at(b, x as i32, y as i32))
 }
 
+/// 금수가 되려면 (x, y) 를 지나는 네 줄의 ±4칸 안에 흑돌이 4개 이상 있어야 한다
+/// (3-3: 두 줄에 2개씩, 한 줄 4-4: 4개, 두 줄 4-4: 6개, 장목: 5개). 비싼 판정 전에 거르는 필터.
+fn enough_black_nearby(b: &Board, x: i32, y: i32) -> bool {
+    let mut n = 0;
+    for &(dx, dy) in &DIRS {
+        for t in [-4, -3, -2, -1, 1, 2, 3, 4] {
+            if b.get(x + dx * t, y + dy * t) == Some(BLACK) {
+                n += 1;
+            }
+        }
+    }
+    n >= 4
+}
+
+/// 흑이 두면 금수인 빈칸 전체 (장목 / 4-4 / 3-3, 5목이 되는 칸은 제외). 순서는 y*15+x 오름차순.
+/// 빈칸마다 `is_forbidden` 을 부르는 것과 결과가 같다.
+pub fn forbidden_points(board: &Board) -> Vec<(usize, usize)> {
+    let mut b = board.clone();
+    let n = SIZE as i32;
+    let mut out = Vec::new();
+    for y in 0..n {
+        for x in 0..n {
+            if b.get(x, y) != Some(EMPTY) || !enough_black_nearby(&b, x, y) {
+                continue;
+            }
+            b.set(x, y, BLACK);
+            if forbidden_at(&b, x, y) {
+                out.push((x as usize, y as usize));
+            }
+            b.set(x, y, EMPTY);
+        }
+    }
+    out
+}
+
 mod vcf;
 pub use vcf::{find_vcf, win_points};
 

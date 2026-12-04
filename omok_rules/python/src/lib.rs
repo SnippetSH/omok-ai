@@ -51,6 +51,13 @@ fn is_forbidden(board: &Bound<'_, PyAny>, x: usize, y: usize) -> PyResult<bool> 
     rules::is_forbidden(&to_board(board)?, x, y).map_err(err)
 }
 
+/// 흑이 두면 금수인 빈칸 전체 [(x, y), ...] (장목 / 4-4 / 3-3, 5목이 되는 칸은 제외). y*15+x 오름차순.
+/// 빈칸마다 흑을 놓고 is_forbidden 을 부르는 것과 결과가 같고, 판을 한 번만 넘기므로 훨씬 빠르다.
+#[pyfunction]
+fn forbidden_points(board: &Bound<'_, PyAny>) -> PyResult<Vec<(usize, usize)>> {
+    Ok(rules::forbidden_points(&to_board(board)?))
+}
+
 fn check_color(color: i32) -> PyResult<i32> {
     if color == rules::BLACK || color == rules::WHITE {
         Ok(color)
@@ -88,5 +95,6 @@ fn omok_rules(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(check_44, m)?)?;
     m.add_function(wrap_pyfunction!(check_overline, m)?)?;
     m.add_function(wrap_pyfunction!(is_forbidden, m)?)?;
+    m.add_function(wrap_pyfunction!(forbidden_points, m)?)?;
     Ok(())
 }

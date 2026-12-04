@@ -23,6 +23,10 @@ def check_overline(board: Board, x: int, y: int) -> bool:
 def is_forbidden(board: Board, x: int, y: int) -> bool:
     """흑 금수인지: 장목 / 4-4 / 3-3 중 하나이고 5목이 아님 (백이면 False)."""
 
+def forbidden_points(board: Board) -> list[tuple[int, int]]:
+    """흑이 두면 금수인 빈칸 전체 [(x, y), ...] (5목이 되는 칸은 제외), y*15+x 오름차순.
+    빈칸마다 흑을 놓고 is_forbidden 을 부른 것과 같은 결과를 한 번의 호출로 돌려준다."""
+
 def win_points(board: Board, color: int) -> list[tuple[int, int]]:
     """color(1 흑 / -1 백) 가 한 수에 이길 수 있는 칸 [(x, y), ...]."""
 

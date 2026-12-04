@@ -1,7 +1,7 @@
 // 렌주 규칙 추가 테스트 (원본에는 없던 규칙 / 경계 케이스)
 
 use crate::harness::build;
-use crate::RuleError;
+use crate::{forbidden_points, is_forbidden, Board, RuleError, EMPTY, SIZE};
 
 const B: i32 = 1;
 const W: i32 = -1;
@@ -128,6 +128,69 @@ fn corner_and_edges_never_panic() {
         assert_eq!(c.check_44(), Ok(false));
         assert_eq!(c.is_forbidden(), Ok(false));
     }
+}
+
+/// 빈칸마다 흑을 놓고 is_forbidden 을 부른 결과 (forbidden_points 의 기준값)
+fn forbidden_brute(b: &Board) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            if b.get(x as i32, y as i32) == Some(EMPTY) {
+                let mut nb = b.clone();
+                nb.set(x as i32, y as i32, B);
+                if is_forbidden(&nb, x, y).unwrap() {
+                    out.push((x, y));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn board_of(stones: &[(usize, usize, i32)]) -> Board {
+    let mut b = Board::empty();
+    for &(x, y, c) in stones {
+        b.set(x as i32, y as i32, c);
+    }
+    b
+}
+
+#[test]
+fn forbidden_points_known_cases() {
+    assert_eq!(forbidden_points(&Board::empty()), vec![]);
+    // 3-3: false_33_stones 에서 (7,7) 을 뺀 판 → (7,7) 이 금수 목록에 있어야 함
+    let s: Vec<_> = false_33_stones(false).into_iter().filter(|&(x, y, _)| (x, y) != (7, 7)).collect();
+    assert!(forbidden_points(&board_of(&s)).contains(&(7, 7)));
+    // 장목: X X X _ X X → (5,7) 금수.  5목: X X X X _ → (6,7) 은 승리라 금수 아님
+    let s = vec![(2, 7, B), (3, 7, B), (4, 7, B), (6, 7, B), (7, 7, B)];
+    assert_eq!(forbidden_points(&board_of(&s)), vec![(5, 7)]);
+    assert_eq!(forbidden_points(&board_of(&h(2, 5, 7, B))), vec![]);
+    // 백돌만 있으면 금수 없음
+    assert_eq!(forbidden_points(&board_of(&h(2, 6, 7, W))), vec![]);
+}
+
+#[test]
+fn forbidden_points_matches_is_forbidden_on_random_boards() {
+    // 의존성 없는 난수 (LCG). 흑이 많은 판이어야 금수가 자주 나온다.
+    let mut seed: u64 = 0x2024_1203;
+    let mut rnd = move |n: u64| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 33) % n
+    };
+    let (mut total, mut with_forbidden) = (0, 0);
+    for _ in 0..3000 {
+        let mut b = Board::empty();
+        for _ in 0..20 + rnd(80) {
+            let (x, y) = (rnd(15) as i32, rnd(15) as i32);
+            b.set(x, y, if rnd(10) < 6 { B } else { W });
+        }
+        let got = forbidden_points(&b);
+        assert_eq!(got, forbidden_brute(&b), "board: {:?}", b.as_slice());
+        total += got.len();
+        with_forbidden += !got.is_empty() as u32;
+    }
+    // 비교가 공허하지 않은지: 금수가 실제로 충분히 나와야 함
+    assert!(with_forbidden > 500 && total > 1000, "boards with forbidden {with_forbidden}, points {total}");
 }
 
 #[test]

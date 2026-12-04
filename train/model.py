@@ -4,6 +4,12 @@
 바뀐 점: 마지막 Dense 의 sigmoid 를 제거하고 225칸 logits 를 출력한다.
 → 학습은 softmax cross-entropy (확률 분포 정답) 로 한다.
 
+config version
+- 1: 입력 1장 (+1 둘 차례 / -1 상대 / 0 빈칸), 정책만
+- 2: 입력 3장 (내 돌 / 상대 돌 / 흑 차례면 전부 1) + 가치 헤드 (64채널 trunk 출력에서 분기,
+     sigmoid(logit) = 둘 차례인 쪽이 이길 확률). 렌주는 흑/백이 비대칭이라 차례 색을 알려 준다.
+입력 변환은 encode() 하나로 통일 (학습 / GUI / 탐색 공용). forward 는 (정책 logits, 가치 logit 또는 None).
+
 모델 구조는 config(dict) 로 표현되며, export() 로
   model_structure.json (구조) + model_weights.pt (가중치) 두 파일로 저장하고
   load_exported() 로 다시 만든다. (노트북의 json + h5 저장에 대응)
@@ -22,7 +28,7 @@ CELLS = SIZE * SIZE
 
 DEFAULT_CONFIG = {
     "arch": "OmokCNN",
-    "version": 1,
+    "version": 2,
     "board_size": SIZE,
     # [out_channels, kernel_size] — Keras 노트북과 동일
     "conv_layers": [[64, 7], [128, 7], [256, 7], [512, 3], [128, 7], [64, 7]],
@@ -31,11 +37,28 @@ DEFAULT_CONFIG = {
     "dropout": 0.5,
     "output": "logits",
     "input_encoding": {
-        "shape": [1, SIZE, SIZE],
-        "values": {"to_move": 1, "opponent": -1, "empty": 0},
+        "shape": [3, SIZE, SIZE],
+        "planes": ["to_move", "opponent", "black_to_move"],  # 1/0 값, black_to_move 는 흑 차례면 전부 1
         "layout": "board[y][x], flat index = y * 15 + x",
     },
+    # 64채널 trunk → 1x1 conv(channels) → flatten → Linear(hidden) → Linear(1)
+    "value_head": {"channels": 4, "hidden": 128, "dropout": 0.5},
+    "value_output": "logit, sigmoid = 둘 차례인 쪽 승리 확률",
 }
+
+
+def encode(config: dict, boards: torch.Tensor, black_to_move: torch.Tensor | None = None) -> torch.Tensor:
+    """boards: (B, 15, 15) +1 = 둘 차례 / -1 = 상대 / 0 = 빈칸, black_to_move: (B,) bool → 모델 입력 (B, C, 15, 15)
+    version 1 config (planes 없음) 는 보드 1장 그대로, black_to_move 는 무시"""
+    b = boards.float()
+    planes = config["input_encoding"].get("planes")
+    if planes is None:
+        return b.unsqueeze(1)
+    if black_to_move is None:
+        raise ValueError("이 모델은 black_to_move (흑 차례 여부) 가 필요합니다")
+    color = black_to_move.to(b.device, torch.float32).view(-1, 1, 1).expand_as(b)
+    make = {"to_move": lambda: (b > 0).float(), "opponent": lambda: (b < 0).float(), "black_to_move": lambda: color}
+    return torch.stack([make[name]() for name in planes], 1)
 
 
 def conv_block(cin: int, cout: int, k: int, bn: dict) -> nn.Sequential:
@@ -52,27 +75,44 @@ class OmokCNN(nn.Module):
         super().__init__()
         self.config = copy.deepcopy(config or DEFAULT_CONFIG)
         c = self.config
-        layers, cin = [], 1
+        layers, cin = [], c["input_encoding"]["shape"][0]
         for cout, k in c["conv_layers"]:
             layers.append(conv_block(cin, cout, k, c["batch_norm"]))
             cin = cout
+        # features[:n_trunk] = conv trunk, 그 뒤 Dropout + 1x1 conv = 정책 쪽 (v1 가중치 키 유지)
         layers += [nn.Dropout(c["dropout"]), nn.Conv2d(cin, 1, 1)]  # activation=None
+        self.n_trunk = len(c["conv_layers"])
         self.features = nn.Sequential(*layers)
         cells = c["board_size"] ** 2
         self.head = nn.Linear(cells, cells)  # Dense(225), sigmoid 제거 → logits
+        self.value_head = None
+        if "value_head" in c:
+            v = c["value_head"]
+            self.value_head = nn.Sequential(
+                conv_block(cin, v["channels"], 1, c["batch_norm"]), nn.Flatten(),
+                nn.Linear(v["channels"] * cells, v["hidden"]), nn.ReLU(inplace=True), nn.Dropout(v["dropout"]),
+                nn.Linear(v["hidden"], 1),
+            )
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """x: (B, 1, 15, 15) float, +1 = 둘 차례 / -1 = 상대 / 0 = 빈칸 → (B, 225) logits"""
-        return self.head(self.features(x).flatten(1))
+    def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor | None]:
+        """x: encode() 결과 → ((B, 225) 정책 logits, (B,) 가치 logit 또는 None(가치 헤드 없는 v1))"""
+        h = self.features[:self.n_trunk](x)
+        policy = self.head(self.features[self.n_trunk:](h).flatten(1))
+        value = self.value_head(h).squeeze(1) if self.value_head is not None else None
+        return policy, value
 
 
 @torch.no_grad()
-def predict_probs(model: OmokCNN, boards: torch.Tensor, temperature: float = 1.0) -> torch.Tensor:
-    """boards: (B, 15, 15) → 빈칸만 남긴 (B, 225) 확률 분포 (서빙/평가용)"""
+def predict(model: OmokCNN, boards: torch.Tensor, black_to_move: torch.Tensor | None = None,
+            temperature: float = 1.0) -> tuple[torch.Tensor, torch.Tensor | None]:
+    """boards: (B, 15, 15) +1 = 둘 차례, black_to_move: (B,) bool
+    → (빈칸만 남긴 (B, 225) 확률 분포, (B,) 둘 차례인 쪽 승리 확률 또는 None) (서빙/평가용)"""
     model.eval()
-    logits = model(boards.float().unsqueeze(1)) / temperature
-    logits = logits.masked_fill(boards.flatten(1) != 0, float("-inf"))
-    return logits.softmax(1)
+    dev = next(model.parameters()).device
+    logits, value = model(encode(model.config, boards.to(dev), black_to_move))
+    logits = logits.float() / temperature
+    probs = logits.masked_fill(boards.to(dev).flatten(1) != 0, float("-inf")).softmax(1)
+    return probs, value.float().sigmoid() if value is not None else None
 
 
 def export(model: OmokCNN, out_dir: str | Path, metadata: dict | None = None) -> tuple[Path, Path]:

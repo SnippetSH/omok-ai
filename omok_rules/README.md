@@ -49,6 +49,7 @@ board[7][7] = r.BLACK
 r.check_win(board, 7, 7)        # 승리 여부
 r.is_forbidden(board, 7, 7)     # 흑 금수 여부 (장목 / 4-4 / 3-3, 5목 우선)
 r.check_33(board, 7, 7); r.check_44(board, 7, 7); r.check_overline(board, 7, 7)
+r.forbidden_points(board)       # 흑이 두면 금수인 빈칸 전체 [(x, y), ...] (탐색용: 판을 한 번만 넘김)
 
 r.win_points(board, r.BLACK)    # 흑이 한 수에 이기는 칸 [(x, y), ...]
 r.find_vcf(board, r.WHITE)      # 백 차례 VCF 수순 [(x, y), ...] (짝수 = 공격, 홀수 = 강제 방어) 또는 None
