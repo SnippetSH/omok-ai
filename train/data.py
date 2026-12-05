@@ -13,7 +13,7 @@ import torch
 
 SIZE = 15
 CELLS = SIZE * SIZE
-SOURCE_NAMES = {0: "legacy", 1: "renju", 2: "standard", 3: "freestyle15"}
+SOURCE_NAMES = {0: "legacy", 1: "renju", 2: "standard", 3: "freestyle15", 4: "rapfi"}  # 4 = scripts/build_rapfi_dataset.py
 
 
 @dataclass

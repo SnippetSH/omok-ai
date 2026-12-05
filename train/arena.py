@@ -62,6 +62,8 @@ def main() -> None:
     p.add_argument("--opening-plies", type=int, default=4, help="오프닝으로 미리 두는 수")
     p.add_argument("--time", type=float, default=0.5, help="탐색 시간 (초/수)")
     p.add_argument("--sims", type=int, default=None, help="탐색 횟수/수 (주면 시간 대신 이것으로 제한)")
+    p.add_argument("--temperature", type=float, default=0.0, help="오프닝 뒤 양쪽의 온도 (기본 0 = 항상 최선이라고 본 수)")
+    p.add_argument("--vcf-depth", type=int, default=20, help="양쪽이 VCF 를 공격 수 몇 개까지 볼지 (20 = 끝까지, 0 = 안 봄)")
     p.add_argument("--seed", type=int, default=0)
     args = p.parse_args()
 
@@ -70,12 +72,14 @@ def main() -> None:
     a.use_mcts = a.use_mcts and not args.no_mcts
     b.use_mcts = args.b_mcts and b.search is not None
     for ai in (a, b):
-        ai.temperature = 0.0
+        ai.temperature = args.temperature
+        ai.vcf_depth = args.vcf_depth
         ai.think_time = args.time if args.sims is None else 600.0
         ai.max_sims = args.sims or ai.max_sims
     limit = f"{args.sims}회/수" if args.sims else f"{args.time}초/수"
     desc = lambda ai: f"{ai.name} ({'탐색 ' + limit if ai.use_mcts else '탐색 없음'})"
-    print(f"A = {desc(a)}\nB = {desc(b)}\n오프닝 {args.openings}개 × 2판, 오프닝 {args.opening_plies}수, device {a.device.type}")
+    print(f"A = {desc(a)}\nB = {desc(b)}\n오프닝 {args.openings}개 × 2판, 오프닝 {args.opening_plies}수, "
+          f"온도 {args.temperature:g}, VCF 깊이 {args.vcf_depth}, device {a.device.type}")
 
     rng = random.Random(args.seed)
     score = {"A": 0, "B": 0, "무": 0}

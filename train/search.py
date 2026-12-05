@@ -103,6 +103,7 @@ class Search:
     VCF_NODES = 500        # 트리 안 VCF 탐색 노드 제한 (노드를 펼칠 때마다 부르므로 작게)
     VCF_SHALLOW_DEPTH = 4  # VCF 를 먼저 얕게 찾아 보는 깊이 (engine.AI.find_vcf 와 같은 이유)
     VISIT_FLOOR = 0.2      # 온도 > 0 일 때: 최다 방문 수의 이 비율 이상 방문한 수만 뽑기 후보
+    MARGIN_VISITS = 0.05   # margin > 0 일 때: 최다 방문 수의 이 비율 이상 방문한 수만 뽑기 후보 (승률을 믿을 만큼은 본 수)
     # 모델을 한 번 부를 때 묶어서 평가할 잎의 수. 크게 잡을수록 초당 탐색 횟수는 늘지만 (1 → 8 에서 2.2~2.5배,
     # 8 → 32 는 +10~25% 뿐), 한 묶음 안의 내려가기는 서로의 결과를 모르고 가므로 탐색 한 번의 질은 떨어진다.
     # 같은 시간 대국 (0.5초/수, 20판씩): 8 vs 1 = 12:8, 32 vs 1 = 13:6 (1무), 32 vs 8 = 8:12
@@ -115,6 +116,7 @@ class Search:
         self.model, self.device = model, device
         self.board: list[int] = []
         self.expanded = 0
+        self.vcf_depth = 20  # VCF 를 공격 수 몇 개까지 볼지 (20 = 끝까지, 0 = 안 봄). 난이도를 낮출 때 줄인다 (engine.AI.LEVELS)
 
     # ── 모델 / 규칙 ──
     @torch.inference_mode()
@@ -147,9 +149,14 @@ class Search:
         return res
 
     def vcf(self, me: int) -> list[tuple[int, int]] | None:
-        b = self.board
-        return (rules.find_vcf(b, me, max_depth=self.VCF_SHALLOW_DEPTH, max_nodes=self.VCF_NODES)
-                or rules.find_vcf(b, me, max_nodes=self.VCF_NODES))
+        b, depth = self.board, self.vcf_depth
+        if depth <= 0:
+            return None
+        shallow = min(self.VCF_SHALLOW_DEPTH, depth)
+        seq = rules.find_vcf(b, me, max_depth=shallow, max_nodes=self.VCF_NODES)
+        if seq or depth <= shallow:
+            return seq
+        return rules.find_vcf(b, me, max_depth=depth, max_nodes=self.VCF_NODES)
 
     def expand_rules(self, me: int) -> Node:
         """현재 판(me 차례)의 노드를 규칙만으로 만든다. 확정이면 proven, 강제 수면 forced,
@@ -307,9 +314,11 @@ class Search:
 
     def run(self, board: list[int], to_move: int, time_limit: float, max_sims: int = 1_000_000,
             temperature: float = 0.0, rng: random.Random | None = None,
-            progress: Callable[[dict[int, int]], None] | None = None, progress_every: float = 0.1) -> Result:
+            progress: Callable[[dict[int, int]], None] | None = None, progress_every: float = 0.1,
+            margin: float = 0.0) -> Result:
         """board (실제 색, 길이 225) 에서 to_move 차례의 수를 고른다. time_limit 초 또는 max_sims 회까지 탐색.
-        progress 를 주면 탐색 중 progress_every 초마다 지금까지의 {수: 방문 횟수} 를 넘긴다 (화면 표시용)"""
+        progress 를 주면 탐색 중 progress_every 초마다 지금까지의 {수: 방문 횟수} 를 넘긴다 (화면 표시용)
+        margin > 0 (난이도 낮추기): 최다 방문 수와 승률 차이가 margin (0 ~ 1) 이내인 수 중 하나를 고르게 뽑는다 (온도 대신)"""
         t0 = t_shown = time.perf_counter()
         self.board, self.expanded = list(board), 0
         root = self.expand(to_move)
@@ -332,7 +341,11 @@ class Search:
             live = [k for k in range(len(root.moves)) if not root.dead[k] and root.Nc[k] > 0] or list(range(len(root.moves)))
             q = lambda k: root.W[k] / max(root.Nc[k], 1)
             k = max(live, key=lambda k: (root.Nc[k], q(k)))
-            if temperature > 0 and len(live) > 1:
+            if margin > 0 and len(live) > 1:  # q 는 -1 ~ 1 이라 승률 차이 margin = q 차이 2 × margin
+                floor = max(2.0, self.MARGIN_VISITS * root.Nc[k])
+                cands = [j for j in live if root.Nc[j] >= floor and q(j) >= q(k) - 2 * margin]
+                k = (rng or random).choice(cands or [k])
+            elif temperature > 0 and len(live) > 1:
                 cands = [j for j in live if root.Nc[j] >= self.VISIT_FLOOR * root.Nc[k]]
                 weights = [root.Nc[j] ** (1.0 / temperature) for j in cands]
                 k = (rng or random).choices(cands, weights=weights)[0]
