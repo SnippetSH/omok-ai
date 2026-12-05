@@ -81,6 +81,15 @@ class AI:
     TOP_K = 8                  # 샘플링 후보: 모델 상위 몇 수까지
     TOP_P = 0.95               # 샘플링 후보: 누적 확률 상한 (낮은 확률 꼬리 제거)
 
+    # 난이도 (set_level). 사람이 세다고 느끼는 것은 탐색 횟수보다 VCF (긴 강제 수순) 쪽이라, 낮출 때는 VCF 부터 줄인다.
+    # 5목 완성 / 상대 사 막기는 어느 단계에서나 한다 (이것까지 빼면 약한 게 아니라 이상하게 둔다).
+    LEVELS = {
+        "high": {},                                                     # 상: 기본 설정 그대로 (탐색 + VCF 끝까지)
+        "mid": {"max_sims": 300, "vcf_depth": 3, "margin": 0.08},       # 중: 탐색 300회, VCF 는 공격 수 3개까지, 승률 8%p 안에서 무작위
+        "low": {"max_sims": 50, "vcf_depth": 2, "temperature": 1.0},    # 하: 탐색 50회, VCF 는 공격 수 2개까지, 온도 1 (방문 횟수로 뽑기)
+        "lowest": {"use_mcts": False, "vcf_depth": 0, "temperature": 1.0},  # 최하: 탐색 / VCF 없이 모델 수를 온도 1 로 뽑기
+    }
+
     def __init__(self, model_dir: Path) -> None:
         self.device = pick_device()
         self.model = load_exported(model_dir, self.device)
@@ -93,8 +102,15 @@ class AI:
         self.last_result: Result | None = None  # 마지막 탐색 결과 (탐색을 안 쓴 수면 None)
         self.on_progress = None    # 탐색 중 0.1초마다 {수: 방문 횟수} 를 받을 함수 (GUI 가 생각 중인 곳을 그릴 때 씀)
         self.temperature = 0.0     # 0 = 항상 1순위
+        self.vcf_depth = 20        # VCF 를 공격 수 몇 개까지 볼지 (20 = 끝까지, 0 = 안 봄)
+        self.margin = 0.0          # 탐색 결과에서 최선과 승률 차이가 이 안인 수 중 하나를 고르게 뽑기 (0 = 끔)
         self.rng = random.Random()
         self.last_reason = ""
+
+    def set_level(self, level: str) -> None:
+        """난이도 적용 (LEVELS). 새로 만든 AI 에 한 번 적용한다 — 적힌 항목만 덮어쓴다"""
+        for name, value in self.LEVELS[level].items():
+            setattr(self, name, value)
 
     def evaluate(self, game: Game) -> tuple[list[float], float | None]:
         """둘 차례 기준 (+1 = 둘 차례) 빈칸 확률 분포, 둘 차례인 쪽 승률 (가치 헤드 없으면 None)"""
@@ -121,8 +137,14 @@ class AI:
     def find_vcf(self, board: list[int], attacker: int, nodes: int) -> list[tuple[int, int]] | None:
         """VCF 수순 (없으면 None). 탐색이 깊이 우선이라 짧은 수순도 한참 뒤에 찾는 경우가 있어서,
         얕게 먼저 찾아 보고 없으면 끝까지 찾는다."""
-        return (rules.find_vcf(board, attacker, max_depth=self.VCF_SHALLOW_DEPTH, max_nodes=nodes)
-                or rules.find_vcf(board, attacker, max_nodes=nodes))
+        depth = self.vcf_depth
+        if depth <= 0:
+            return None
+        shallow = min(self.VCF_SHALLOW_DEPTH, depth)
+        seq = rules.find_vcf(board, attacker, max_depth=shallow, max_nodes=nodes)
+        if seq or depth <= shallow:
+            return seq
+        return rules.find_vcf(board, attacker, max_depth=depth, max_nodes=nodes)
 
     def defend_candidates(self, ranked: list[int], opp_seq: list[tuple[int, int]]) -> list[int]:
         """상대 VCF 를 막을 후보: 모델 상위 수 + 상대 VCF 수순에 나오는 칸"""
@@ -213,9 +235,10 @@ class AI:
             return idx(seq[0])
         # 탐색: 4, 5 단계 대신 PUCT 로 고른다 (상대 VCF 대응도 트리 안에서 처리)
         if mcts:
+            self.search.vcf_depth = self.vcf_depth
             r = self.last_result = self.search.run(game.board, me, self.think_time, self.max_sims,
                                                    temperature=self.temperature, rng=self.rng,
-                                                   progress=self.on_progress)
+                                                   progress=self.on_progress, margin=self.margin)
             name = "흑" if me == BLACK else "백"
             proven = {1: " — 승리 수순 찾음", -1: " — 막을 수 없음"}.get(r.proven, "")
             self.last_reason = (f"탐색 {r.sims:,}회 ({r.seconds:.1f}초): {name} 승률 {r.winrate * 100:.0f}%, "

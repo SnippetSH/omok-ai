@@ -52,7 +52,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--weight-decay", type=float, default=1e-4)
     p.add_argument("--val-ratio", type=float, default=0.15)
     p.add_argument("--seed", type=int, default=2024)
-    p.add_argument("--sources", default="0,1,2,3", help="사용할 source (0 legacy, 1 renju, 2 standard, 3 freestyle15)")
+    p.add_argument("--sources", default="0,1,2,3", help="사용할 source (0 legacy, 1 renju, 2 standard, 3 freestyle15, 4 rapfi)")
     p.add_argument("--value-weight", type=float, default=0.5, help="가치 loss 가중치")
     p.add_argument("--winner-weight", type=float, default=1.0, help="Gomocup 이긴 쪽 수 가중치")
     p.add_argument("--no-augment", action="store_true")
@@ -60,6 +60,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--gpu-mem-fraction", type=float, default=0.75, help="PyTorch 가 쓸 GPU 메모리 상한 (전체 대비 비율)")
     p.add_argument("--limit", type=int, default=None, help="보드 수 제한 (빠른 확인용)")
     p.add_argument("--resume", default=None, help="이어서 학습할 체크포인트 (*_last.pt). --epochs 는 처음과 같게")
+    p.add_argument("--init", default=None, help="이 모델의 가중치에서 시작 (export 폴더 또는 체크포인트 .pt). "
+                                                "옵티마이저와 학습률 일정은 새로 시작한다 — 다른 데이터로 조금만 더 학습할 때")
     p.add_argument("--no-progress", action="store_true", help="tqdm 진행 표시 끄기 (로그 파일용)")
     return p.parse_args()
 
@@ -115,6 +117,12 @@ def main() -> None:
         opt.load_state_dict(ck["optimizer"])
         start_epoch, best, run = ck["epoch"], ck["best"], ck["run"]
         print(f"resume from {args.resume} (epoch {start_epoch}, best val acc {best:.4f})")
+    elif args.init:
+        src = Path(args.init)
+        model.load_state_dict(torch.load(src / "model_weights.pt", map_location=dev, weights_only=True) if src.is_dir()
+                              else torch.load(src, map_location=dev)["model"])
+        m0 = evaluate(model, ds, val_idx, args.batch_size, amp)  # 학습 전 기준선 (같은 검증 몫)
+        print(f"init from {args.init}: " + "  ".join(f"{k} {v:.4f}" for k, v in m0.items()), flush=True)
     best_path, last_path = out_dir / f"{run}.pt", out_dir / f"{run}_last.pt"
 
     for epoch in range(start_epoch, args.epochs):
