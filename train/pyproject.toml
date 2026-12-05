@@ -11,9 +11,10 @@ dependencies = [
     "tqdm>=4.66",
 ]
 
-# RTX 50 시리즈(Blackwell)는 CUDA 12.8 이상 빌드가 필요 → PyTorch CUDA 인덱스 사용
+# RTX 50 시리즈(Blackwell)는 CUDA 12.8 이상 빌드가 필요 → PyTorch CUDA 인덱스 사용.
+# CUDA 인덱스에는 macOS 휠이 없으므로 Windows / Linux 에서만 쓴다 (맥은 PyPI 의 기본 휠 = MPS)
 [tool.uv.sources]
-torch = { index = "pytorch-cu130" }
+torch = [{ index = "pytorch-cu130", marker = "sys_platform == 'win32' or sys_platform == 'linux'" }]
 omok-rules = { path = "../omok_rules/python", editable = true }
 
 [[tool.uv.index]]

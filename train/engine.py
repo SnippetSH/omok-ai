@@ -19,7 +19,7 @@ from pathlib import Path
 import omok_rules as rules
 import torch
 
-from model import predict
+from model import pick_device, predict
 from model_resnet import load_exported  # 구조 파일의 arch 에 따라 OmokCNN / OmokResNet 을 만든다
 from search import Result, Search, near_cells
 
@@ -82,7 +82,7 @@ class AI:
     TOP_P = 0.95               # 샘플링 후보: 누적 확률 상한 (낮은 확률 꼬리 제거)
 
     def __init__(self, model_dir: Path) -> None:
-        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        self.device = pick_device()
         self.model = load_exported(model_dir, self.device)
         self.name = model_dir.name
         self.use_search = True     # 1~4 단계 (규칙 엔진의 확정 수 / VCF) 사용

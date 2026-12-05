@@ -34,7 +34,7 @@ import torch.nn.functional as F
 from tqdm import tqdm
 
 import data as D
-from model import encode, export
+from model import encode, export, pick_device
 from model_resnet import DEFAULT_CONFIG, OmokResNet
 from train_cnn import evaluate, step_metrics, value_loss
 
@@ -75,7 +75,7 @@ def main() -> None:
     sys.stdout.reconfigure(encoding="utf-8")
     args = parse_args()
     torch.manual_seed(args.seed)
-    dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    dev = pick_device()
     amp = dev.type == "cuda" and not args.no_amp
     torch.backends.cudnn.benchmark = True
     if dev.type == "cuda":  # PyTorch 가 쓸 수 있는 GPU 메모리 상한 (전체 대비 비율). 넘으면 OOM 에러

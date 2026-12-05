@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 from pathlib import Path
 
 import torch
@@ -45,6 +46,19 @@ DEFAULT_CONFIG = {
     "value_head": {"channels": 4, "hidden": 128, "dropout": 0.5},
     "value_output": "logit, sigmoid = 둘 차례인 쪽 승리 확률",
 }
+
+
+def pick_device() -> torch.device:
+    """모델을 올릴 장치: CUDA (Windows / Linux 의 NVIDIA GPU) → MPS (Apple Silicon 맥의 GPU) → CPU.
+    환경 변수 OMOK_DEVICE (cuda / mps / cpu) 를 주면 그 장치를 쓴다 (학습 / GUI / 대국 평가 / 서버 공용)"""
+    name = os.environ.get("OMOK_DEVICE")
+    if name:
+        return torch.device(name)
+    if torch.cuda.is_available():
+        return torch.device("cuda")
+    if torch.backends.mps.is_available():
+        return torch.device("mps")
+    return torch.device("cpu")
 
 
 def encode(config: dict, boards: torch.Tensor, black_to_move: torch.Tensor | None = None) -> torch.Tensor:
