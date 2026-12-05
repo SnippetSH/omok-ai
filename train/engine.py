@@ -88,6 +88,8 @@ class AI:
         "mid": {"max_sims": 300, "vcf_depth": 3, "margin": 0.08},       # 중: 탐색 300회, VCF 는 공격 수 3개까지, 승률 8%p 안에서 무작위
         "low": {"max_sims": 50, "vcf_depth": 2, "temperature": 1.0},    # 하: 탐색 50회, VCF 는 공격 수 2개까지, 온도 1 (방문 횟수로 뽑기)
         "lowest": {"use_mcts": False, "vcf_depth": 0, "temperature": 1.0},  # 최하: 탐색 / VCF 없이 모델 수를 온도 1 로 뽑기
+        # 블라인드 (omok-web 의 돌 색을 가리는 판) 용. VCF 를 아예 끄고 탐색만 30회 한다. 수 고르기는 기본 설정 그대로
+        "mcts30": {"max_sims": 30, "vcf_depth": 0},
     }
 
     def __init__(self, model_dir: Path) -> None:
