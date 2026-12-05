@@ -6,6 +6,12 @@
       "runtimeExecutable": "python",
       "runtimeArgs": ["-m", "http.server", "8765", "--bind", "127.0.0.1", "--directory", "scratch/omok_rules_viz/web"],
       "port": 8765
+    },
+    {
+      "name": "omok-web",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["--prefix", "B:\\Projects\\omok-web\\web", "start"],
+      "port": 5173
     }
   ]
 }
