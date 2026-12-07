@@ -102,7 +102,8 @@ class AI:
         self.think_time = 1.0      # 탐색 시간 (초)
         self.max_sims = 1_000_000  # 탐색 횟수 상한 (arena 에서 시간 대신 횟수로 맞출 때)
         self.last_result: Result | None = None  # 마지막 탐색 결과 (탐색을 안 쓴 수면 None)
-        self.on_progress = None    # 탐색 중 0.1초마다 {수: 방문 횟수} 를 받을 함수 (GUI 가 생각 중인 곳을 그릴 때 씀)
+        self.on_progress = None    # 탐색 중 progress_every 초마다 {수: 방문 횟수} 를 받을 함수 (GUI 가 생각 중인 곳을 그릴 때 씀)
+        self.progress_every = 0.1  # on_progress 를 부르는 간격 (초)
         self.temperature = 0.0     # 0 = 항상 1순위
         self.vcf_depth = 20        # VCF 를 공격 수 몇 개까지 볼지 (20 = 끝까지, 0 = 안 봄)
         self.margin = 0.0          # 탐색 결과에서 최선과 승률 차이가 이 안인 수 중 하나를 고르게 뽑기 (0 = 끔)
@@ -240,7 +241,8 @@ class AI:
             self.search.vcf_depth = self.vcf_depth
             r = self.last_result = self.search.run(game.board, me, self.think_time, self.max_sims,
                                                    temperature=self.temperature, rng=self.rng,
-                                                   progress=self.on_progress, margin=self.margin)
+                                                   progress=self.on_progress, progress_every=self.progress_every,
+                                                   margin=self.margin)
             name = "흑" if me == BLACK else "백"
             proven = {1: " — 승리 수순 찾음", -1: " — 막을 수 없음"}.get(r.proven, "")
             self.last_reason = (f"탐색 {r.sims:,}회 ({r.seconds:.1f}초): {name} 승률 {r.winrate * 100:.0f}%, "

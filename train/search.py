@@ -25,7 +25,7 @@ import math
 import random
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 import omok_rules as rules
@@ -94,6 +94,7 @@ class Result:
     share: float            # 고른 수의 방문 비율
     proven: int | None      # 루트 확정 결과 (둘 차례 기준)
     visits: dict[int, int]  # 수 → 방문 횟수
+    winrates: dict[int, float] = field(default_factory=dict)  # 방문한 수 → 그 수를 뒀을 때 둘 차례인 쪽 승률 (0 ~ 1)
 
 
 class Search:
@@ -354,7 +355,10 @@ class Search:
             winrate = (root.proven + 1) / 2
         else:
             winrate = (root.W[k] / root.Nc[k] + 1) / 2 if root.Nc[k] > 0 else ((root.v0 or 0.0) + 1) / 2
-        return Result(root.moves[k], sims, seconds, float(winrate), float(root.Nc[k] / total), root.proven, visits)
+        winrates = {m: 0.0 if root.dead[j] else float((root.W[j] / root.Nc[j] + 1) / 2)
+                    for j, m in enumerate(root.moves) if root.Nc[j] > 0}
+        return Result(root.moves[k], sims, seconds, float(winrate), float(root.Nc[k] / total), root.proven, visits,
+                      winrates)
 
     def any_legal(self, to_move: int) -> int:
         """확정 패배 등으로 후보가 없을 때: 모델 1순위 합법 수"""
