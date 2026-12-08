@@ -6,3 +6,11 @@ publish = false
 
 # 순수 Rust 판정 로직 (pyo3 / wasm-bindgen 의존성 없음)
 [dependencies]
+
+[features]
+# 예전 구현 (core/src/reference) 을 공개해서 벤치 (examples/bench_calls.rs) 가 새 구현과 비교할 수 있게 한다
+reference = []
+
+[[example]]
+name = "bench_calls"
+required-features = ["reference"]

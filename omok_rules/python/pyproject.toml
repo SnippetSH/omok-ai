@@ -14,3 +14,14 @@ classifiers = [
 
 [tool.maturin]
 features = ["pyo3/extension-module"]
+
+# train/ 의 uv 가 path 의존성으로 설치할 때, Rust 소스가 바뀌면 wheel 을 다시 빌드하게 한다
+# (기본값은 pyproject.toml 만 봐서 소스를 고쳐도 캐시된 예전 빌드가 설치된다)
+[tool.uv]
+cache-keys = [
+    { file = "pyproject.toml" },
+    { file = "Cargo.toml" },
+    { file = "src/**/*.rs" },
+    { file = "../core/Cargo.toml" },
+    { file = "../core/src/**/*.rs" },
+]

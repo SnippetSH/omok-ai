@@ -32,7 +32,7 @@ import omok_rules as rules
 import torch
 import torch.nn.functional as F
 
-from model import OmokCNN, encode
+from model import OmokCNN, encode, forward_checked, warn_nonfinite
 
 N = 15
 BLACK = 1
@@ -135,7 +135,7 @@ class Search:
         n, k, dev = len(boards), self.TOP_K, self.device
         side = torch.tensor(sides, dtype=torch.float32, device=dev).view(n, 1)
         t = torch.from_numpy(np.array(boards, dtype=np.float32)).to(dev) * side  # +1 = 둘 차례
-        logits, value = self.model(encode(self.model.config, t.view(n, N, N), side.view(n) > 0))
+        logits, value = forward_checked(self.model, encode(self.model.config, t.view(n, N, N), side.view(n) > 0))
         stone = t != 0
         illegal = stone
         # 초반: 기존 돌에서 NEAR_RADIUS 칸 이내만 (near_cells 와 같은 규칙)
@@ -356,45 +356,55 @@ class Search:
                 t_shown = time.perf_counter()
                 progress({m: int(n) for m, n in zip(root.moves, root.Nc) if n > 0})
         seconds = time.perf_counter() - t0
-        if not root.moves:  # 펼치기 전에 확정 (5목 자리 / VCF / 못 막는 사 / 둘 곳 없음)
-            if root.win_move is not None:
-                move = root.win_move
-            elif root.proven == -1:  # 상대 5목 자리가 둘 이상 (또는 막을 자리가 금수): 그래도 막을 수 있는 자리는 막는다
+        memo: dict[int, int] = {}
+        if not root.moves:  # 펼치기 전에 확정: 자식 통계가 없음
+            return self.pick(to_move, sims, seconds, temperature, rng, margin, root.proven, root.win_move, root.v0,
+                             [], [], [], [], [], list)
+        return self.pick(to_move, sims, seconds, temperature, rng, margin, root.proven, root.win_move, root.v0,
+                         root.moves, root.P, root.Nc, root.W, root.dead,
+                         lambda: [self.loss_length(c, memo) if c is not None else 0 for c in root.children])
+
+    def pick(self, to_move: int, sims: int, seconds: float, temperature: float, rng: random.Random | None,
+             margin: float, proven: int | None, win_move: int | None, v0: float | None, moves: list[int],
+             P, Nc, W, dead, loss_lengths: Callable[[], list[int]]) -> Result:
+        """탐색이 끝난 루트 통계로 둘 수를 고른다 (Search / RustSearch 공용).
+        P, Nc, W, dead: 루트 자식별 사전 확률 / 방문 횟수 / 값의 합 / 확정 패배 여부. loss_lengths: 자식별 확정 수순 길이 (필요할 때만 부름)"""
+        if not moves:  # 펼치기 전에 확정 (5목 자리 / VCF / 못 막는 사 / 둘 곳 없음)
+            if win_move is not None:
+                move = win_move
+            elif proven == -1:  # 상대 5목 자리가 둘 이상 (또는 막을 자리가 금수): 그래도 막을 수 있는 자리는 막는다
                 move = self.block_any(to_move)
             else:
                 move = self.any_legal(to_move)
-            return Result(move, sims, seconds, (root.proven + 1) / 2, 1.0, root.proven, {})
-        visits = {m: int(n) for m, n in zip(root.moves, root.Nc)}
-        if root.proven == 1:
-            k = root.moves.index(root.win_move)
-        elif root.proven == -1:
+            return Result(move, sims, seconds, (proven + 1) / 2, 1.0, proven, {})
+        visits = {m: int(n) for m, n in zip(moves, Nc)}
+        if proven == 1:
+            k = moves.index(win_move)
+        elif proven == -1:
             # 확정 패배: 후보가 전부 dead 라 방문 수가 다 같아서, 온도 / margin 뽑기를 하면 아무 후보나 (귀퉁이 수 포함) 나온다.
             # 대신 상대 승리 수순이 가장 긴 수 (최대한 버티는 수), 같으면 모델 사전 확률이 높은 수를 결정적으로 고른다
-            memo: dict[int, int] = {}
-            k = max(range(len(root.moves)),
-                    key=lambda j: (self.loss_length(root.children[j], memo) if root.children[j] is not None else 0,
-                                   root.P[j]))
+            lens = loss_lengths()
+            k = max(range(len(moves)), key=lambda j: (lens[j], P[j]))
         else:
-            live = [k for k in range(len(root.moves)) if not root.dead[k] and root.Nc[k] > 0] or list(range(len(root.moves)))
-            q = lambda k: root.W[k] / max(root.Nc[k], 1)
-            k = max(live, key=lambda k: (root.Nc[k], q(k)))
+            live = [k for k in range(len(moves)) if not dead[k] and Nc[k] > 0] or list(range(len(moves)))
+            q = lambda k: W[k] / max(Nc[k], 1)
+            k = max(live, key=lambda k: (Nc[k], q(k)))
             if margin > 0 and len(live) > 1:  # q 는 -1 ~ 1 이라 승률 차이 margin = q 차이 2 × margin
-                floor = max(2.0, self.MARGIN_VISITS * root.Nc[k])
-                cands = [j for j in live if root.Nc[j] >= floor and q(j) >= q(k) - 2 * margin]
+                floor = max(2.0, self.MARGIN_VISITS * Nc[k])
+                cands = [j for j in live if Nc[j] >= floor and q(j) >= q(k) - 2 * margin]
                 k = (rng or random).choice(cands or [k])
             elif temperature > 0 and len(live) > 1:
-                cands = [j for j in live if root.Nc[j] >= self.VISIT_FLOOR * root.Nc[k]]
-                weights = [root.Nc[j] ** (1.0 / temperature) for j in cands]
+                cands = [j for j in live if Nc[j] >= self.VISIT_FLOOR * Nc[k]]
+                weights = [Nc[j] ** (1.0 / temperature) for j in cands]
                 k = (rng or random).choices(cands, weights=weights)[0]
-        total = max(root.Nc.sum(), 1)
-        if root.proven is not None:
-            winrate = (root.proven + 1) / 2
+        total = max(sum(Nc), 1)
+        if proven is not None:
+            winrate = (proven + 1) / 2
         else:
-            winrate = (root.W[k] / root.Nc[k] + 1) / 2 if root.Nc[k] > 0 else ((root.v0 or 0.0) + 1) / 2
-        winrates = {m: 0.0 if root.dead[j] else float((root.W[j] / root.Nc[j] + 1) / 2)
-                    for j, m in enumerate(root.moves) if root.Nc[j] > 0}
-        return Result(root.moves[k], sims, seconds, float(winrate), float(root.Nc[k] / total), root.proven, visits,
-                      winrates)
+            winrate = (W[k] / Nc[k] + 1) / 2 if Nc[k] > 0 else ((v0 or 0.0) + 1) / 2
+        winrates = {m: 0.0 if dead[j] else float((W[j] / Nc[j] + 1) / 2)
+                    for j, m in enumerate(moves) if Nc[j] > 0}
+        return Result(moves[k], sims, seconds, float(winrate), float(Nc[k] / total), proven, visits, winrates)
 
     def any_legal(self, to_move: int) -> int:
         """확정 패배 등으로 후보가 없을 때: 모델 1순위 합법 수"""
@@ -441,3 +451,63 @@ class Search:
             n = 0
         memo[key] = n
         return n
+
+
+class RustSearch(Search):
+    """Search 와 같은 탐색을 Rust (omok_rules.Mcts) 로 돌린다. 트리 / 규칙 / VCF / VCT / MCTS-Solver / 정책 마스킹은 Rust,
+    여기서는 신경망 평가 (evaluate) 와 마지막 수 고르기 (Search.pick, 난수) 만 한다.
+    모델과의 약속: evaluate 가 판마다 "정책 logit 225 개 + 가치 (-1 ~ 1)" 를 둘 차례 기준으로 돌려주면 된다
+    (모델 구조 / 입력 인코딩이 바뀌면 evaluate 만 고친다). 설정값은 Search 의 상수를 그대로 넘긴다"""
+
+    @torch.inference_mode()
+    def evaluate(self, boards: bytes, sides: list[int]) -> bytes:
+        """boards: 판마다 225 바이트 (int8 실제 색), sides: 판마다 둘 차례 → 판마다 float32 226 개를 이은 bytes"""
+        n, dev = len(sides), self.device
+        if n == 0:
+            return b""
+        side = torch.tensor(sides, dtype=torch.float32, device=dev).view(n, 1)
+        cells = torch.from_numpy(np.frombuffer(boards, dtype=np.int8).copy()).to(dev)
+        t = cells.view(n, N * N).float() * side  # +1 = 둘 차례
+        x = encode(self.model.config, t.view(n, N, N), side.view(n) > 0)
+        logits, value = self.model(x)  # 저정밀 (model.set_precision) 이어도 출력은 float32
+        out = torch.cat([logits.float().view(n, N * N), value.float().sigmoid().view(n, 1) * 2 - 1], 1)
+        arr = out.cpu().numpy()  # GPU → CPU 한 번만
+        if not np.isfinite(arr).all():  # fp16 등에서 넘침: 그 판만 fp32 사본으로 다시 계산
+            bad = np.nonzero(~np.isfinite(arr).all(1))[0]
+            fb = getattr(self.model, "fp32_fallback", None)
+            if fb is None:
+                raise FloatingPointError(f"모델 출력에 inf/nan 이 있습니다 (판 {len(bad)}/{n} 개)")
+            warn_nonfinite(self.model, len(bad), n)
+            idx = torch.from_numpy(bad).to(dev)
+            l2, v2 = fb(x[idx].float())
+            arr[bad] = torch.cat([l2.float().view(-1, N * N), v2.float().sigmoid().view(-1, 1) * 2 - 1], 1).cpu().numpy()
+        return arr.tobytes()
+
+    def run(self, board: list[int], to_move: int, time_limit: float, max_sims: int = 1_000_000,
+            temperature: float = 0.0, rng: random.Random | None = None,
+            progress: Callable[[dict[int, int]], None] | None = None, progress_every: float = 0.1,
+            margin: float = 0.0) -> Result:
+        t0 = t_shown = time.perf_counter()
+        self.board = list(board)
+        tree = rules.Mcts(board, to_move, c_puct=self.C_PUCT, fpu_reduction=self.FPU_REDUCTION, top_k=self.TOP_K,
+                          vcf_nodes=self.VCF_NODES, vcf_shallow_depth=self.VCF_SHALLOW_DEPTH, vcf_depth=self.vcf_depth,
+                          vct_depth=self.vct_depth, vct_visits=float(self.VCT_VISITS), vct_nodes=self.VCT_NODES,
+                          vct_vcf_depth=self.VCT_VCF_DEPTH, max_collisions=self.MAX_COLLISIONS,
+                          near_radius=NEAR_RADIUS, near_until_stones=NEAR_UNTIL_STONES)
+        if tree.root_pending:
+            tree.feed(self.evaluate(*tree.select(1)))
+        sims = 0
+        if len(tree.root_stats()["moves"]) == 1:  # 둘 수가 하나뿐 (상대 사 막기): 승률만 잠깐 본다
+            time_limit = min(time_limit, 0.1)
+        while tree.root_proven is None and sims < max_sims and time.perf_counter() - t0 < time_limit:
+            boards, sides = tree.select(min(self.BATCH, max_sims - sims))
+            sims += tree.feed(self.evaluate(boards, sides))
+            if progress is not None and time.perf_counter() - t_shown >= progress_every:
+                t_shown = time.perf_counter()
+                progress(dict(tree.root_visits()))
+        seconds = time.perf_counter() - t0
+        self.expanded, self.vct_calls, self.vct_hits = tree.expanded, tree.vct_calls, tree.vct_hits
+        self.timings = tree.timings  # Rust 쪽 시간 (측정용)
+        st = tree.root_stats()
+        return self.pick(to_move, sims, seconds, temperature, rng, margin, st["proven"], st["win_move"], st["v0"],
+                         st["moves"], st["priors"], st["visits"], st["values"], st["dead"], tree.loss_lengths)

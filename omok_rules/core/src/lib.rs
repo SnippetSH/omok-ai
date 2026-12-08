@@ -84,6 +84,7 @@ impl Board {
 }
 
 // ───────────────────────── 기본 헬퍼 ─────────────────────────
+// 금수 판정은 line.rs (한 줄 19칸 단위), 탐색용 증분식 판은 pos.rs
 
 /// (x, y) 를 지나는 d 방향 연속 color 돌 개수 ((x, y) 포함, 해당 칸은 color 라고 가정)
 fn run_len(b: &Board, x: i32, y: i32, d: (i32, i32), color: i32) -> u32 {
@@ -99,72 +100,6 @@ fn run_len(b: &Board, x: i32, y: i32, d: (i32, i32), color: i32) -> u32 {
     n
 }
 
-/// p 를 지나는 d 방향 줄에서, 빈칸 하나에 흑을 두면 p 를 포함한 "정확히 5목"이 되는 지점들.
-/// 반환값은 p 기준 오프셋 t (해당 칸 = p + t·d). p 에는 흑이 놓여 있다고 가정.
-fn five_points(b: &Board, x: i32, y: i32, d: (i32, i32)) -> Vec<i32> {
-    let mut pts = Vec::new();
-    for t in -4..=4 {
-        if t == 0 {
-            continue;
-        }
-        let (qx, qy) = (x + d.0 * t, y + d.1 * t);
-        if b.get(qx, qy) != Some(EMPTY) {
-            continue;
-        }
-        // q 와 p 사이가 모두 흑이어야 둘이 같은 연속 줄에 속함
-        let step = t.signum();
-        if (1..t.abs()).any(|i| b.get(x + d.0 * step * i, y + d.1 * step * i) != Some(BLACK)) {
-            continue;
-        }
-        let mut nb = b.clone();
-        nb.set(qx, qy, BLACK);
-        if run_len(&nb, qx, qy, d, BLACK) == 5 {
-            pts.push(t);
-        }
-    }
-    pts
-}
-
-/// d 방향에서 p 가 속한 사(四)의 개수. 열린 사(`_XXXX_`)는 1개로 센다.
-fn fours_in_dir(b: &Board, x: i32, y: i32, d: (i32, i32)) -> u32 {
-    let pts = five_points(b, x, y, d);
-    if pts.len() == 2 && (pts[1] - pts[0]).abs() == 5 {
-        1
-    } else {
-        pts.len() as u32
-    }
-}
-
-/// d 방향에 p 를 포함한 열린 사(양쪽 모두 정확히 5목으로 완성 가능)가 있는지
-fn is_open_four_in_dir(b: &Board, x: i32, y: i32, d: (i32, i32)) -> bool {
-    let pts = five_points(b, x, y, d);
-    pts.iter().any(|&a| pts.iter().any(|&c| c - a == 5))
-}
-
-/// d 방향에 p 를 포함한 삼(三)이 있는지: 빈칸 q 에 흑을 두면 열린 사가 됨.
-/// (q 자체가 금수인지는 보지 않음 — 거짓 금수 규칙 미적용)
-fn is_three_in_dir(b: &Board, x: i32, y: i32, d: (i32, i32)) -> bool {
-    // 이미 사가 있는 줄은 삼이 아님
-    if fours_in_dir(b, x, y, d) > 0 {
-        return false;
-    }
-    for t in -4..=4 {
-        if t == 0 {
-            continue;
-        }
-        let (qx, qy) = (x + d.0 * t, y + d.1 * t);
-        if b.get(qx, qy) != Some(EMPTY) {
-            continue;
-        }
-        let mut nb = b.clone();
-        nb.set(qx, qy, BLACK);
-        if is_open_four_in_dir(&nb, x, y, d) {
-            return true;
-        }
-    }
-    false
-}
-
 fn makes_five(b: &Board, x: i32, y: i32) -> bool {
     DIRS.iter().any(|&d| run_len(b, x, y, d, BLACK) == 5)
 }
@@ -174,19 +109,16 @@ fn makes_overline(b: &Board, x: i32, y: i32) -> bool {
 }
 
 fn count_fours(b: &Board, x: i32, y: i32) -> u32 {
-    DIRS.iter().map(|&d| fours_in_dir(b, x, y, d)).sum()
+    line::lines(b.as_slice(), x, y).iter_mut().map(line::fours).sum()
 }
 
 fn count_threes(b: &Board, x: i32, y: i32) -> u32 {
-    DIRS.iter().filter(|&&d| is_three_in_dir(b, x, y, d)).count() as u32
+    line::lines(b.as_slice(), x, y).iter_mut().map(|l| u32::from(line::is_three(l))).sum()
 }
 
 /// (x, y) 에 흑이 놓인 판에서 그 수가 금수인지 (5목 우선)
 fn forbidden_at(b: &Board, x: i32, y: i32) -> bool {
-    if makes_five(b, x, y) {
-        return false;
-    }
-    makes_overline(b, x, y) || count_fours(b, x, y) >= 2 || count_threes(b, x, y) >= 2
+    line::forbidden(b.as_slice(), x, y)
 }
 
 // ───────────────────────── 공개 API ─────────────────────────
@@ -237,43 +169,26 @@ pub fn is_forbidden(b: &Board, x: usize, y: usize) -> Result<bool, RuleError> {
     Ok(c == BLACK && forbidden_at(b, x as i32, y as i32))
 }
 
-/// 금수가 되려면 (x, y) 를 지나는 네 줄의 ±4칸 안에 흑돌이 4개 이상 있어야 한다
-/// (3-3: 두 줄에 2개씩, 한 줄 4-4: 4개, 두 줄 4-4: 6개, 장목: 5개). 비싼 판정 전에 거르는 필터.
-fn enough_black_nearby(b: &Board, x: i32, y: i32) -> bool {
-    let mut n = 0;
-    for &(dx, dy) in &DIRS {
-        for t in [-4, -3, -2, -1, 1, 2, 3, 4] {
-            if b.get(x + dx * t, y + dy * t) == Some(BLACK) {
-                n += 1;
-            }
-        }
-    }
-    n >= 4
-}
-
 /// 흑이 두면 금수인 빈칸 전체 (장목 / 4-4 / 3-3, 5목이 되는 칸은 제외). 순서는 y*15+x 오름차순.
 /// 빈칸마다 `is_forbidden` 을 부르는 것과 결과가 같다.
 pub fn forbidden_points(board: &Board) -> Vec<(usize, usize)> {
-    let mut b = board.clone();
-    let n = SIZE as i32;
-    let mut out = Vec::new();
-    for y in 0..n {
-        for x in 0..n {
-            if b.get(x, y) != Some(EMPTY) || !enough_black_nearby(&b, x, y) {
-                continue;
-            }
-            b.set(x, y, BLACK);
-            if forbidden_at(&b, x, y) {
-                out.push((x as usize, y as usize));
-            }
-            b.set(x, y, EMPTY);
-        }
-    }
-    out
+    let p = pos::Pos::new(board);
+    (0..CELLS)
+        .filter(|&i| p.get(i) == EMPTY && p.forbidden_at(i))
+        .map(|i| (i % SIZE, i / SIZE))
+        .collect()
 }
 
+mod line;
+/// PUCT 탐색 트리 (신경망 평가는 부르는 쪽이 맡음)
+pub mod mcts;
+mod pos;
 mod vcf;
 mod vct;
+/// 예전 구현 (결과 비교 기준). 테스트와 `reference` 기능을 켠 벤치에서만 쓴다
+#[cfg(any(test, feature = "reference"))]
+#[doc(hidden)]
+pub mod reference;
 pub use vct::find_vct;
 pub use vcf::{find_vcf, win_points};
 
@@ -311,3 +226,7 @@ mod legacy_cases;
 
 #[cfg(test)]
 mod renju_tests;
+
+/// 새 구현 (증분식 판 / 줄 단위 판정) 과 예전 구현 (reference) 의 결과가 같은지 무작위 판으로 비교
+#[cfg(test)]
+mod equiv_tests;

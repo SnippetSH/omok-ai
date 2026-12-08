@@ -13,6 +13,7 @@
 """
 from __future__ import annotations
 
+import os
 import random
 import sys
 from pathlib import Path
@@ -20,9 +21,9 @@ from pathlib import Path
 import omok_rules as rules
 import torch
 
-from model import pick_device, predict
+from model import dtype_name, pick_device, pick_dtype, predict, set_precision
 from model_resnet import load_exported  # 구조 파일의 arch 에 따라 OmokCNN / OmokResNet 을 만든다
-from search import Result, Search, near_cells
+from search import Result, RustSearch, Search, near_cells
 
 N = 15
 BLACK, WHITE, EMPTY = 1, -1, 0
@@ -162,10 +163,14 @@ class AI:
 
     def __init__(self, model_dir: Path) -> None:
         self.device = pick_device()
-        self.model = load_exported(model_dir, self.device)
+        # 추론 정밀도: CUDA bf16 / MPS fp16 / CPU fp32 (OMOK_DTYPE=fp32 등으로 바꿈, model.pick_dtype)
+        self.model = set_precision(load_exported(model_dir, self.device), pick_dtype(self.device))
+        self.dtype = dtype_name(self.model.infer_dtype)
         self.name = model_dir.name
         self.use_search = True     # 1~4 단계 (규칙 엔진의 확정 수 / VCF) 사용
-        self.search = Search(self.model, self.device) if self.model.value_head is not None else None
+        # 탐색 구현: 기본은 Rust 트리 (search.RustSearch). 환경 변수 OMOK_SEARCH=python 이면 예전 Python 트리 (비교용)
+        impl = Search if os.environ.get("OMOK_SEARCH", "rust") == "python" else RustSearch
+        self.search = impl(self.model, self.device) if self.model.value_head is not None else None
         self.use_mcts = self.search is not None  # PUCT 탐색으로 수 고르기 (가치 헤드가 있는 모델만)
         self.think_time = 1.0      # 탐색 시간 (초)
         self.max_sims = 1_000_000  # 탐색 횟수 상한 (arena 에서 시간 대신 횟수로 맞출 때)

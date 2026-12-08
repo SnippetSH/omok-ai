@@ -41,3 +41,48 @@ def find_vct(board: Board, attacker: int, max_depth: int = 4, max_nodes: int = 1
     삼급 위협 = 한 번 더 두면 VCF 가 생기는 수. 방어 응수는 그 VCF 수순의 칸 + 방어자의 반격 사만 보므로
     드물게 놓친 방어가 있을 수 있다 (찾은 수순은 거의 확실하지만 증명은 아님).
     max_depth: 자유 위협 수 상한 (0 = VCF 만), max_nodes: VCT + 내부 VCF 노드 합 상한, vcf_depth: 내부 VCF 깊이."""
+
+class Mcts:
+    """PUCT 탐색 트리 (train/search.py 의 Search 를 옮긴 것). 트리 / 규칙 / VCF / VCT / MCTS-Solver 는 Rust,
+    신경망 평가는 부르는 쪽이 한다. 설정값의 뜻은 search.Search 의 같은 이름 상수와 같다.
+
+        t = Mcts(board, to_move, vct_depth=4)
+        while 탐색할 동안:
+            boards, sides = t.select(8)       # 평가할 잎 판 (루트가 평가 전이면 루트 판 하나)
+            evals = 신경망(boards, sides)       # 판마다 float32 226 개: 정책 logit 225 + 가치 (-1 ~ 1), 둘 차례 기준
+            sims += t.feed(evals)             # 판이 없어도 불러야 함
+    """
+
+    def __init__(self, board: Board, to_move: int, *, c_puct: float = 1.5, fpu_reduction: float = 0.2,
+                 top_k: int = 30, vcf_nodes: int = 500, vcf_shallow_depth: int = 4, vcf_depth: int = 20,
+                 vct_depth: int = 0, vct_visits: float = 16.0, vct_nodes: int = 3_000, vct_vcf_depth: int = 8,
+                 max_collisions: int = 3, near_radius: int = 2, near_until_stones: int = 7) -> None: ...
+
+    @property
+    def root_pending(self) -> bool:
+        """루트가 모델 평가를 기다리는지 (그러면 첫 select 가 루트 판 하나를 준다)."""
+    @property
+    def root_proven(self) -> int | None:
+        """루트 확정 결과 (둘 차례 기준 1 승 / -1 패 / 0 무승부), 미확정이면 None."""
+    @property
+    def expanded(self) -> int: ...
+    @property
+    def vct_calls(self) -> int: ...
+    @property
+    def vct_hits(self) -> int: ...
+
+    def select(self, n: int) -> tuple[bytes, list[int]]:
+        """잎을 최대 n 개 모은다 → (판마다 225 바이트 int8 실제 색 을 이어 붙인 bytes, 판마다 둘 차례).
+        규칙으로 확정된 잎은 바로 값을 올린다."""
+
+    def feed(self, evals: bytes) -> int:
+        """select 가 준 판들의 평가 (판마다 float32 226 개, 리틀 엔디언). 반환: 끝낸 시뮬레이션 수 (루트 평가는 0)."""
+
+    def root_stats(self) -> dict:
+        """dict(proven, win_move, v0, moves, priors, visits, values, dead) — values 는 자식별 값의 합 (W)."""
+
+    def loss_lengths(self) -> list[int]:
+        """루트 자식마다 확정 수순의 길이 (search.Search.loss_length 와 같음, 자식이 없으면 0)."""
+
+    def root_visits(self) -> list[tuple[int, int]]:
+        """방문한 루트 수 [(칸 번호, 방문 횟수), ...] (진행 표시용)."""

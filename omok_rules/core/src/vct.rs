@@ -18,69 +18,36 @@
 //!
 //! 깊이: 공격자의 자유 위협 수 (상대 사를 막는 강제 수는 세지 않음). 깊이 0 = VCF 만.
 //! 노드 제한: VCT 노드와 그 안에서 부른 VCF 의 노드를 합해서 센다. 깊이는 0 부터 하나씩 늘려 찾는다 (반복 심화).
+//!
+//! 판은 증분식 (`pos::Pos`). 후보 순서와 노드 수 세기는 예전 구현과 같아서 같은 판에서 같은 수순을 낸다.
 
 use std::collections::HashMap;
 
-use super::vcf::{all_win_points, legal, new_win_points, wins_at, Search as VcfSearch};
-use super::*;
+use super::vcf::{to_xy, Search as VcfSearch};
+use crate::pos::{ci, CellSet, Pos};
+use crate::{line, Board, BLACK, CELLS, EMPTY};
 
-type Line = Vec<(i32, i32)>;
+type Line = Vec<usize>;
 
 struct Vct {
     nodes: u32,
     max_nodes: u32,
     vcf_depth: u32,
-    zobrist: Vec<u64>, // [cell * 2 + (흑 0 / 백 1)]
-    hash: u64,
     /// (판 해시, 공격자) → 그 판에서 이 깊이까지는 VCT 가 없음이 확인된 깊이
     failed: HashMap<(u64, i32), u32>,
 }
 
-fn splitmix64(state: &mut u64) -> u64 {
-    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    let mut z = *state;
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^ (z >> 31)
-}
-
 impl Vct {
-    fn new(b: &Board, max_nodes: u32, vcf_depth: u32) -> Self {
-        let mut seed = 0x0123_4567_89AB_CDEF;
-        let zobrist: Vec<u64> = (0..CELLS * 2).map(|_| splitmix64(&mut seed)).collect();
-        let mut s = Vct { nodes: 0, max_nodes, vcf_depth, zobrist, hash: 0, failed: HashMap::new() };
-        for (i, &c) in b.as_slice().iter().enumerate() {
-            if c != EMPTY {
-                s.hash ^= s.z(i, c);
-            }
-        }
-        s
-    }
-
-    fn z(&self, cell: usize, color: i32) -> u64 {
-        self.zobrist[cell * 2 + usize::from(color != BLACK)]
-    }
-
     fn out(&self) -> bool {
         self.nodes > self.max_nodes
     }
 
-    fn put(&mut self, b: &mut Board, x: i32, y: i32, color: i32) {
-        b.set(x, y, color);
-        self.hash ^= self.z(y as usize * SIZE + x as usize, color);
-    }
-
-    fn take(&mut self, b: &mut Board, x: i32, y: i32, color: i32) {
-        b.set(x, y, EMPTY);
-        self.hash ^= self.z(y as usize * SIZE + x as usize, color);
-    }
-
     /// att 차례라고 보고 VCF 를 찾는다 (노드는 전체 제한에서 깎음)
-    fn vcf(&mut self, b: &mut Board, att: i32) -> Option<Line> {
+    fn vcf(&mut self, b: &mut Pos, att: i32) -> Option<Line> {
         if self.out() {
             return None;
         }
-        let mut s = VcfSearch { nodes: 0, max_nodes: self.max_nodes - self.nodes };
+        let mut s = VcfSearch::new(self.max_nodes - self.nodes);
         let r = s.attack(b, att, self.vcf_depth);
         self.nodes += s.nodes;
         r
@@ -88,57 +55,38 @@ impl Vct {
 
     /// 공격 후보: 상대 돌 없는 5칸 구간에 공격자 돌이 2개 이상인 곳의 빈칸 (두면 삼 / 사 모양이 됨).
     /// 구간마다 (돌 수)² 를 더한 점수가 높은 순 — 여러 줄이 겹치는 칸, 사를 만드는 칸이 먼저
-    fn threat_candidates(b: &Board, att: i32) -> Vec<(i32, i32)> {
+    fn threat_candidates(b: &Pos, att: i32) -> Vec<usize> {
         let mut score = [0u32; CELLS];
-        let n = SIZE as i32;
-        for &(dx, dy) in &DIRS {
-            for y in 0..n {
-                for x in 0..n {
-                    let (ex, ey) = (x + dx * 4, y + dy * 4);
-                    if !(0..n).contains(&ex) || !(0..n).contains(&ey) {
-                        continue;
-                    }
-                    let mut own = 0;
-                    let mut blocked = false;
-                    for k in 0..5 {
-                        match b.get(x + dx * k, y + dy * k) {
-                            Some(c) if c == att => own += 1,
-                            Some(EMPTY) => {}
-                            _ => blocked = true,
-                        }
-                    }
-                    if blocked || own < 2 {
-                        continue;
-                    }
-                    for k in 0..5 {
-                        let (px, py) = (x + dx * k, y + dy * k);
-                        if b.get(px, py) == Some(EMPTY) {
-                            score[py as usize * SIZE + px as usize] += own * own;
-                        }
+        let k = ci(att);
+        for own in 2..=4u32 {
+            for w in b.windows(k, own as usize) {
+                for &c in b.window_cells(w) {
+                    if b.get(c as usize) == EMPTY {
+                        score[c as usize] += own * own;
                     }
                 }
             }
         }
         let mut cells: Vec<usize> = (0..CELLS).filter(|&i| score[i] > 0).collect();
         cells.sort_by_key(|&i| (std::cmp::Reverse(score[i]), i));
-        cells.into_iter().map(|i| ((i % SIZE) as i32, (i / SIZE) as i32)).collect()
+        cells
     }
 
     /// 공격자 차례. 성공하면 공격자 수부터 시작하는 수순 하나 (방어자 응수는 첫 번째 후보 기준)
-    fn att_turn(&mut self, b: &mut Board, att: i32, depth: u32) -> Option<Line> {
+    fn att_turn(&mut self, b: &mut Pos, att: i32, depth: u32) -> Option<Line> {
         self.nodes += 1;
         if self.out() {
             return None;
         }
         let def = -att;
-        if let Some(&p) = all_win_points(b, att).first() {
+        if let Some(p) = b.first_win(att) {
             return Some(vec![p]);
         }
-        let def_wins = all_win_points(b, def);
+        let def_wins = b.win_points(def);
         if def_wins.len() >= 2 {
             return None;
         }
-        let key = (self.hash, att);
+        let key = (b.hash, att);
         if self.failed.get(&key).is_some_and(|&d| d >= depth) {
             return None;
         }
@@ -155,21 +103,21 @@ impl Vct {
             Self::threat_candidates(b, att)
         };
         let next = if forced { depth } else { depth - 1 };
-        for (x, y) in cands {
-            if !legal(b, x, y, att) {
+        for p in cands {
+            if !b.legal(p, att) {
                 continue;
             }
-            self.put(b, x, y, att);
-            let r = if !new_win_points(b, x, y, att).is_empty() {
+            b.put(p, att);
+            let r = if !b.new_win_points(p, att).is_empty() {
                 self.def_turn(b, att, next, None) // 사
             } else if let Some(s) = self.vcf(b, att) {
                 self.def_turn(b, att, next, Some(s)) // 삼급 위협
             } else {
                 None // 위협이 아님
             };
-            self.take(b, x, y, att);
+            b.take(p);
             if let Some(rest) = r {
-                let mut v = vec![(x, y)];
+                let mut v = vec![p];
                 v.extend(rest);
                 return Some(v);
             }
@@ -184,28 +132,27 @@ impl Vct {
 
     /// 방어자 차례 (공격자가 방금 위협을 둠). 공격자가 모든 응수에 이기면 Some(첫 응수부터의 수순).
     /// threat: 삼급 위협일 때 공격자의 VCF 수순 (사면 None)
-    fn def_turn(&mut self, b: &mut Board, att: i32, depth: u32, threat: Option<Line>) -> Option<Line> {
+    fn def_turn(&mut self, b: &mut Pos, att: i32, depth: u32, threat: Option<Line>) -> Option<Line> {
         self.nodes += 1;
         if self.out() {
             return None;
         }
         let def = -att;
-        if !all_win_points(b, def).is_empty() {
+        if b.first_win(def).is_some() {
             return None; // 방어자가 바로 5목
         }
-        let att_wins = all_win_points(b, att);
+        let att_wins = b.win_points(att);
         if !att_wins.is_empty() {
-            let blockable: Vec<_> = att_wins.iter().copied().filter(|&(x, y)| def != BLACK || legal(b, x, y, BLACK)).collect();
-            let Some(&q) = blockable.first() else {
+            let Some(q) = att_wins.iter().copied().find(|&q| def != BLACK || b.legal(q, BLACK)) else {
                 return Some(vec![]); // 막을 자리가 모두 흑 금수
             };
             if att_wins.len() >= 2 {
                 let w = att_wins.iter().copied().find(|&p| p != q).unwrap();
                 return Some(vec![q, w]); // 하나만 막을 수 있음
             }
-            self.put(b, q.0, q.1, def);
+            b.put(q, def);
             let r = self.att_turn(b, att, depth);
-            self.take(b, q.0, q.1, def);
+            b.take(q);
             return r.map(|rest| {
                 let mut v = vec![q];
                 v.extend(rest);
@@ -219,40 +166,52 @@ impl Vct {
         // 응수 후보: 방어자가 둘 수 있는 모든 칸 중, 두고 나면 공격자 VCF 수순 s 가 더 이상 통하지 않는 칸.
         // (s 를 다시 두어 보는 것만으로 판정 — 수순의 칸 차지, 방어자의 사(반격), 수순 중 강제 차단이 사가 되는 경우 모두 잡힘)
         // s 가 그대로 통하는 칸은 공격자가 s 로 이기므로 볼 필요가 없다. s 의 칸부터 본다
-        let mut order: Vec<(i32, i32)> = s.iter().copied().filter(|&(x, y)| b.get(x, y) == Some(EMPTY)).collect();
-        let mut seen = [false; CELLS];
-        for &(x, y) in &order {
-            seen[y as usize * SIZE + x as usize] = true;
+        let mut order: Vec<usize> = s.iter().copied().filter(|&p| b.get(p) == EMPTY).collect();
+        let mut seen = CellSet::default();
+        for &p in &order {
+            seen.insert(p);
         }
         for i in 0..CELLS {
-            if !seen[i] && b.as_slice()[i] == EMPTY {
-                order.push(((i % SIZE) as i32, (i / SIZE) as i32));
+            if !seen.contains(i) && b.get(i) == EMPTY {
+                order.push(i);
             }
         }
+        // line_holds 를 빈칸마다 다 해 보는 대신: s 를 방어 돌 없이 한 번 다시 두면서 "방어 돌이 놓이면 결과가 바뀔 수 있는 칸"
+        // (deps) 을 모은다. deps 밖의 칸은 결과가 방어 돌 없을 때 (base) 와 같고, 방어자의 사가 생기는 칸만 예외다 (line_deps 참고)
+        let mut deps = CellSet::default();
+        let base = line_deps(b, att, &s, &mut deps);
+        let fours = b.three_window_empties(def); // 방어자가 두면 사가 될 수 있는 칸
         let mut cands = Vec::new();
-        let mut mark = [false; CELLS];
-        for (x, y) in order {
-            let i = y as usize * SIZE + x as usize;
-            if mark[i] {
+        let mut mark = CellSet::default();
+        for p in order {
+            if mark.contains(p) {
                 continue;
             }
-            mark[i] = true;
+            mark.insert(p);
             self.nodes += 1;
-            if !line_holds(b, att, (x, y), &s) {
-                cands.push((x, y));
+            let holds = if deps.contains(p) {
+                line_holds(b, att, p, &s)
+            } else if fours.contains(p) && b.makes_four(p, def) {
+                false
+            } else {
+                base
+            };
+            debug_assert_eq!(holds, line_holds(b, att, p, &s), "line_deps 가 놓친 칸 {p}");
+            if !holds {
+                cands.push(p);
             }
         }
         let mut line: Option<Line> = None;
-        for (x, y) in cands {
-            if !legal(b, x, y, def) {
+        for p in cands {
+            if !b.legal(p, def) {
                 continue;
             }
-            self.put(b, x, y, def);
+            b.put(p, def);
             let r = self.att_turn(b, att, depth);
-            self.take(b, x, y, def);
+            b.take(p);
             let rest = r?; // 이 응수로 막힘
             if line.is_none() {
-                let mut v = vec![(x, y)];
+                let mut v = vec![p];
                 v.extend(rest);
                 line = Some(v);
             }
@@ -263,52 +222,126 @@ impl Vct {
 
 /// 방어자가 d 에 둔 뒤에도 공격자의 VCF 수순 s 가 그대로 통하는지 (탐색 없이 수순을 다시 두어 본다).
 /// 공격자 수가 막히거나 금수가 되거나 사가 아니게 되면, 또는 방어자의 사가 생겨 수순과 다르게 흘러가면 false
-fn line_holds(b: &mut Board, att: i32, d: (i32, i32), s: &[(i32, i32)]) -> bool {
+fn line_holds(b: &mut Pos, att: i32, d: usize, s: &[usize]) -> bool {
     let def = -att;
     let mut placed = vec![d];
-    b.set(d.0, d.1, def);
+    b.put(d, def);
     let ok = (|| {
-        if !new_win_points(b, d.0, d.1, def).is_empty() {
+        if !b.new_win_points(d, def).is_empty() {
             return false; // 방어자의 사: 공격자가 먼저 막아야 함
         }
         let mut i = 0;
         while i < s.len() {
-            let (x, y) = s[i];
-            if b.get(x, y) != Some(EMPTY) || !legal(b, x, y, att) {
+            let p = s[i];
+            if b.get(p) != EMPTY || !b.legal(p, att) {
                 return false;
             }
-            if wins_at(b, x, y, att) {
+            if b.wins_at(p, att) {
                 return true;
             }
-            b.set(x, y, att);
-            placed.push((x, y));
-            let wp = new_win_points(b, x, y, att);
+            b.put(p, att);
+            placed.push(p);
+            let wp = b.new_win_points(p, att);
             if wp.is_empty() {
                 return false; // 더 이상 사가 아님
             }
             if wp.len() >= 2 {
                 return true; // 하나만 막을 수 있음
             }
-            let q = wp[0];
-            if def == BLACK && !legal(b, q.0, q.1, BLACK) {
+            let q = wp.get(0);
+            if def == BLACK && !b.legal(q, BLACK) {
                 return true; // 막을 자리가 흑 금수
             }
             if s.get(i + 1) != Some(&q) {
                 return false; // 수순과 다른 응수 → 이 수순으로는 판단 불가
             }
-            b.set(q.0, q.1, def);
+            b.put(q, def);
             placed.push(q);
-            let dw = new_win_points(b, q.0, q.1, def);
+            let dw = b.new_win_points(q, def);
             // 방어자의 막는 수가 사가 되면, 다음 공격 수가 정확히 그 자리를 막아야 수순대로 흘러간다
-            if !dw.is_empty() && (dw.len() >= 2 || s.get(i + 2) != Some(&dw[0])) {
+            if !dw.is_empty() && (dw.len() >= 2 || s.get(i + 2) != Some(&dw.get(0))) {
                 return false;
             }
             i += 2;
         }
         false
     })();
-    for &(x, y) in &placed {
-        b.set(x, y, EMPTY);
+    for &p in placed.iter().rev() {
+        b.take(p);
+    }
+    ok
+}
+
+/// line_holds 를 방어 돌 없이 (d 없이) 해 본 결과를 돌려주고, d 가 결과를 바꿀 수 있는 칸을 deps 에 모은다.
+///
+/// d 는 방어자 돌이다. 수순을 다시 두는 동안 각 판정이 d 에 따라 달라질 수 있는 칸만 모은다 (그 단계의 판 기준).
+/// - 공격 수 p 의 칸 차지: p
+/// - 공격자 (흑) 의 금수 판정: 백 돌은 흑 연속 길이를 바꾸지 않고 ±4 안의 빈칸 여부만 바꾼다 → p 의 네 줄 ±4
+/// - 공격자의 5목 자리 (wins_at / new_win_points): 상대 색 돌은 승리 칸을 없애기만 한다 → 지금 승리 칸과 그 승리 구간의 칸
+/// - 방어자 (흑) 의 막는 자리 금수 판정: q 의 네 줄 ±9
+/// - 막는 수 q 뒤 방어자의 사 (new_win_points(q, 방어자)): 같은 색이라 늘 수도 줄 수도 있다
+///   → 지금 승리 칸과 그 구간 (흑이면 구간 앞뒤 칸까지, 장목이 되어 없어질 수 있음) + q 주변에 빈칸이 있는 방어자 3개 구간의 빈칸
+/// d 자체가 방어자의 사가 되는 경우 (line_holds 의 첫 검사) 는 부르는 쪽이 따로 본다.
+/// 그 판에서 방어자에게 5목 자리가 없어야 한다 (def_turn 이 먼저 확인)
+fn line_deps(b: &mut Pos, att: i32, s: &[usize], deps: &mut CellSet) -> bool {
+    let def = -att;
+    let mut placed = Vec::new();
+    let ok = (|| {
+        let mut i = 0;
+        while i < s.len() {
+            let p = s[i];
+            deps.insert(p);
+            if b.get(p) != EMPTY {
+                return false;
+            }
+            if att == BLACK {
+                b.add_lines(deps, p, 4);
+                if !b.legal(p, att) {
+                    return false;
+                }
+            }
+            if b.wins_at(p, att) {
+                b.add_win_windows(deps, p, att, false);
+                return true;
+            }
+            b.put(p, att);
+            placed.push(p);
+            let wp = b.new_win_points(p, att);
+            for q in wp.iter() {
+                b.add_win_windows(deps, q, att, false);
+            }
+            if wp.is_empty() {
+                return false;
+            }
+            if wp.len() >= 2 {
+                return true;
+            }
+            let q = wp.get(0);
+            if def == BLACK {
+                b.add_lines(deps, q, line::R);
+                if !b.legal(q, BLACK) {
+                    return true;
+                }
+            }
+            if s.get(i + 1) != Some(&q) {
+                return false;
+            }
+            b.put(q, def);
+            placed.push(q);
+            let dw = b.new_win_points(q, def);
+            for r in dw.iter() {
+                b.add_win_windows(deps, r, def, def == BLACK);
+            }
+            b.add_three_windows_near(deps, q, def);
+            if !dw.is_empty() && (dw.len() >= 2 || s.get(i + 2) != Some(&dw.get(0))) {
+                return false;
+            }
+            i += 2;
+        }
+        false
+    })();
+    for &p in placed.iter().rev() {
+        b.take(p);
     }
     ok
 }
@@ -319,13 +352,17 @@ fn line_holds(b: &mut Board, att: i32, d: (i32, i32), s: &[(i32, i32)]) -> bool 
 /// 반환: Some(수순) — 짝수 번째가 공격자 수, 홀수 번째가 방어자 응수 (여러 응수 중 하나). 첫 수가 지금 둘 수.
 /// 없거나 제한 안에서 못 찾으면 None.
 pub fn find_vct(board: &Board, attacker: i32, max_depth: u32, max_nodes: u32, vcf_depth: u32) -> Option<Vec<(usize, usize)>> {
-    let mut b = board.clone();
-    let mut s = Vct::new(&b, max_nodes, vcf_depth);
+    find_vct_pos(&mut Pos::new(board), attacker, max_depth, max_nodes, vcf_depth).map(to_xy)
+}
+
+/// find_vct 와 같지만 탐색용 판 (Pos) 을 그대로 받고 칸 번호로 돌려준다 (판은 원래대로 돌려놓음)
+pub(crate) fn find_vct_pos(b: &mut Pos, attacker: i32, max_depth: u32, max_nodes: u32, vcf_depth: u32) -> Option<Vec<usize>> {
+    let mut s = Vct { nodes: 0, max_nodes, vcf_depth, failed: HashMap::new() };
     // 반복 심화: 깊이 우선이라 큰 깊이로 바로 찾으면 깊은 갈래에서 노드를 다 써서 얕은 승리를 놓친다.
     // 깊이 0 (VCF) 부터 하나씩 늘리며 같은 노드 제한을 나눠 쓴다 (실패한 판은 해시로 기억되어 다음 깊이에서 재사용)
     for depth in 0..=max_depth {
-        if let Some(v) = s.att_turn(&mut b, attacker, depth) {
-            return Some(v.into_iter().map(|(x, y)| (x as usize, y as usize)).collect());
+        if let Some(v) = s.att_turn(b, attacker, depth) {
+            return Some(v);
         }
         if s.out() {
             break;
@@ -337,6 +374,7 @@ pub fn find_vct(board: &Board, attacker: i32, max_depth: u32, max_nodes: u32, vc
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{find_vcf, win_points, WHITE};
 
     fn board(stones: &[(i32, i32, i32)]) -> Board {
         let mut b = Board::empty();

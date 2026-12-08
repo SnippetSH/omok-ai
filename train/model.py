@@ -61,6 +61,82 @@ def pick_device() -> torch.device:
     return torch.device("cpu")
 
 
+# ── 추론 정밀도 (대국 / 탐색용. 학습에는 쓰지 않음) ──
+DTYPES = {"fp32": torch.float32, "fp16": torch.float16, "bf16": torch.bfloat16}
+
+
+def pick_dtype(device: torch.device) -> torch.dtype:
+    """추론 정밀도: CUDA bf16 / MPS fp16 / CPU fp32. 환경 변수 OMOK_DTYPE (fp32 / fp16 / bf16) 를 주면 그것.
+    모델은 bf16 autocast 로 학습했다. MPS 는 bf16 이 느리거나 안 되는 경우가 있어 fp16 (범위가 좁아 넘침 검사를 함)"""
+    name = os.environ.get("OMOK_DTYPE")
+    if name:
+        if name.lower() not in DTYPES:
+            raise ValueError(f"OMOK_DTYPE 은 {', '.join(DTYPES)} 중 하나여야 합니다: {name}")
+        return DTYPES[name.lower()]
+    return {"cuda": torch.bfloat16, "mps": torch.float16}.get(torch.device(device).type, torch.float32)
+
+
+def dtype_name(dtype: torch.dtype) -> str:
+    return next(k for k, v in DTYPES.items() if v == dtype)
+
+
+def set_precision(model: nn.Module, dtype: torch.dtype) -> nn.Module:
+    """추론용 모델을 dtype 으로 바꾼다 (제자리). 입력은 자동으로 dtype 으로 바꾸고 출력은 float32 로 돌려주므로
+    부르는 쪽 코드는 그대로다. fp32 가 아니면 fp32 사본을 model.fp32_fallback 에 둔다
+    (출력에 inf / nan 이 나온 판을 다시 계산할 때 씀, forward_checked 참고). model.infer_dtype = 지금 정밀도"""
+    model.infer_dtype = dtype
+    if dtype == torch.float32:
+        object.__setattr__(model, "fp32_fallback", None)
+        return model
+    fallback = copy.deepcopy(model).float().eval()
+    object.__setattr__(model, "fp32_fallback", fallback)  # 서브모듈로 등록하지 않음 (state_dict / .to() 에서 빠지게)
+    model.to(dtype)
+
+    def cast_in(_m, args):
+        return tuple(a.to(dtype) if torch.is_tensor(a) and a.is_floating_point() else a for a in args)
+
+    def cast_out(_m, _args, out):
+        return tuple(o.float() if torch.is_tensor(o) else o for o in out)
+
+    model.register_forward_pre_hook(cast_in)
+    model.register_forward_hook(cast_out)
+    return model
+
+
+_warned_nonfinite = False
+
+
+def warn_nonfinite(model: nn.Module, rows: int, total: int) -> None:
+    """저정밀 출력에 inf / nan 이 나왔을 때 (처음 한 번만) 알린다"""
+    global _warned_nonfinite
+    model.nonfinite_rows = getattr(model, "nonfinite_rows", 0) + rows
+    if not _warned_nonfinite:
+        _warned_nonfinite = True
+        print(f"경고: {dtype_name(model.infer_dtype)} 추론 출력에 inf/nan 이 있어 그 판 {rows}/{total} 개를 fp32 로 다시 계산했습니다"
+              " (이후에는 model.nonfinite_rows 에만 셈)", flush=True)
+
+
+def forward_checked(model: nn.Module, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor | None]:
+    """model(x) 와 같지만, 저정밀 (set_precision) 출력에 inf / nan 이 있으면 그 판만 fp32 사본으로 다시 계산한다.
+    검사에 GPU 동기화가 한 번 더 든다 (탐색의 묶음 평가 RustSearch.evaluate 는 CPU 로 옮긴 뒤 따로 검사)"""
+    logits, value = model(x)
+    fb = getattr(model, "fp32_fallback", None)
+    if fb is None:
+        return logits, value
+    bad = ~torch.isfinite(logits).all(1)
+    if value is not None:
+        bad |= ~torch.isfinite(value.view(-1))
+    if bad.any():
+        idx = bad.nonzero().view(-1)
+        warn_nonfinite(model, len(idx), len(bad))
+        l2, v2 = fb(x[idx].float())
+        logits, value = logits.clone(), value.clone() if value is not None else None
+        logits[idx] = l2
+        if value is not None:
+            value.view(-1)[idx] = v2.view(-1)
+    return logits, value
+
+
 def encode(config: dict, boards: torch.Tensor, black_to_move: torch.Tensor | None = None) -> torch.Tensor:
     """boards: (B, 15, 15) +1 = 둘 차례 / -1 = 상대 / 0 = 빈칸, black_to_move: (B,) bool → 모델 입력 (B, C, 15, 15)
     version 1 config (planes 없음) 는 보드 1장 그대로, black_to_move 는 무시"""
@@ -123,7 +199,7 @@ def predict(model: OmokCNN, boards: torch.Tensor, black_to_move: torch.Tensor | 
     → (빈칸만 남긴 (B, 225) 확률 분포, (B,) 둘 차례인 쪽 승리 확률 또는 None) (서빙/평가용)"""
     model.eval()
     dev = next(model.parameters()).device
-    logits, value = model(encode(model.config, boards.to(dev), black_to_move))
+    logits, value = forward_checked(model, encode(model.config, boards.to(dev), black_to_move))
     logits = logits.float() / temperature
     probs = logits.masked_fill(boards.to(dev).flatten(1) != 0, float("-inf")).softmax(1)
     return probs, value.float().sigmoid() if value is not None else None
