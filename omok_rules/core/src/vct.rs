@@ -12,9 +12,11 @@
 //!   S 가 그대로 통하는가" 를 S 를 다시 두어 보는 것으로 판정하고, 깨지는 칸만 응수로 본다.
 //!   (S 의 칸 차지, 방어자의 반격 사, 방어 돌이 S 진행 중 강제 차단과 이어져 사가 되는 경우가 모두 잡힌다)
 //! - 방어자에게 VCF 가 있으면 위협은 실패 (방어자가 먼저 이김)
-//! 남은 근사
-//! - 응수 뒤 공격자의 승리를 제한 (깊이 / 노드 / 내부 VCF 깊이) 안에서 못 찾으면 "막힘" 으로 본다 (놓치는 쪽)
-//! - 방어자의 VCF 를 제한 안에서 못 찾으면 위협이 통한다고 본다 (거짓 승리 쪽 — 긴 방어자 VCF 가 있을 때만)
+//! 제한의 처리 (모두 "놓치는 쪽" 으로만 틀린다 — 제한 때문에 거짓 승리가 나오지 않는다)
+//! - 응수 뒤 공격자의 승리를 제한 (깊이 / 노드 / 내부 VCF 깊이) 안에서 못 찾으면 "막힘" 으로 본다
+//! - 방어자의 VCF 는 깊이 DEF_VCF_DEPTH (끝까지) 로 찾고, 깊이나 노드 제한에 걸려 "없음" 을 확인하지 못하면
+//!   (모름) 방어자에게 VCF 가 있는 것으로 보고 위협을 실패로 친다
+//! 남은 오류 가능성은 구현 실수뿐이라, 루트에서 실제로 둘 수는 verify_vct_move 로 한 번 더 확인할 수 있다
 //!
 //! 깊이: 공격자의 자유 위협 수 (상대 사를 막는 강제 수는 세지 않음). 깊이 0 = VCF 만.
 //! 노드 제한: VCT 노드와 그 안에서 부른 VCF 의 노드를 합해서 센다. 깊이는 0 부터 하나씩 늘려 찾는다 (반복 심화).
@@ -28,6 +30,10 @@ use crate::pos::{ci, CellSet, Pos};
 use crate::{line, Board, BLACK, CELLS, EMPTY};
 
 type Line = Vec<usize>;
+
+/// 방어자 VCF 검사 깊이 (공격 수 개수). 20 = 사실상 끝까지 (판 안에서 이보다 긴 VCF 는 드묾).
+/// 이 깊이나 노드 제한에 걸리면 "모름" 이고, 모름은 공격 실패로 본다 (Vct::def_may_vcf)
+pub(crate) const DEF_VCF_DEPTH: u32 = 20;
 
 struct Vct {
     nodes: u32,
@@ -51,6 +57,19 @@ impl Vct {
         let r = s.attack(b, att, self.vcf_depth);
         self.nodes += s.nodes;
         r
+    }
+
+    /// 방어자 def 의 VCF 가 "확실히 없음" 이 아니면 true (찾았거나, 깊이 / 노드 제한에 걸려 모름).
+    /// 모름을 없음으로 치면 제한보다 긴 방어자 VCF 를 놓쳐 거짓 승리가 되므로, 모름은 위협 실패 쪽으로 본다.
+    /// 깊이는 공격자 쪽 VCF 깊이와 따로 DEF_VCF_DEPTH (끝까지) 를 쓴다
+    fn def_may_vcf(&mut self, b: &mut Pos, def: i32) -> bool {
+        if self.out() {
+            return true;
+        }
+        let mut s = VcfSearch::new(self.max_nodes - self.nodes);
+        let r = s.attack(b, def, DEF_VCF_DEPTH);
+        self.nodes += s.nodes;
+        r.is_some() || s.depth_cut || s.nodes > s.max_nodes
     }
 
     /// 공격 후보: 상대 돌 없는 5칸 구간에 공격자 돌이 2개 이상인 곳의 빈칸 (두면 삼 / 사 모양이 됨).
@@ -160,8 +179,8 @@ impl Vct {
             });
         }
         let s = threat?;
-        if self.vcf(b, def).is_some() {
-            return None; // 방어자가 먼저 VCF 로 이김
+        if self.def_may_vcf(b, def) {
+            return None; // 방어자가 먼저 VCF 로 이김 (또는 제한 안에서 없다고 확인 못 함)
         }
         // 응수 후보: 방어자가 둘 수 있는 모든 칸 중, 두고 나면 공격자 VCF 수순 s 가 더 이상 통하지 않는 칸.
         // (s 를 다시 두어 보는 것만으로 판정 — 수순의 칸 차지, 방어자의 사(반격), 수순 중 강제 차단이 사가 되는 경우 모두 잡힘)
@@ -371,6 +390,67 @@ pub(crate) fn find_vct_pos(b: &mut Pos, attacker: i32, max_depth: u32, max_nodes
     None
 }
 
+/// 루트 안전장치: attacker 가 (x, y) 에 두면 이기는지 VCT 탐색과 다른 방식으로 한 번 더 확인한다.
+///
+/// 둔 수가 사면 방어자의 강제 응수를 두고 공격자의 다음 수 (find_vct 로 다시 찾음) 로 넘어가 같은 확인을 이어 간다.
+/// 둔 수가 삼급 위협이면 응수 후보를 줄이지 않고 방어자가 둘 수 있는 모든 칸에 두어 보고, 그 뒤마다 공격자에게
+/// 다시 VCT (max_depth, 응수마다 노드 max_nodes) 가 있어야 통과한다. 위협이 아니거나 하나라도 막히면 false.
+/// VCT 탐색의 방어 응수 추리기 (line_holds / line_deps) 를 거치지 않으므로, 그 부분의 구현 실수를 잡는다
+pub fn verify_vct_move(board: &Board, attacker: i32, x: usize, y: usize, max_depth: u32, max_nodes: u32, vcf_depth: u32) -> bool {
+    let mut b = Pos::new(board);
+    let (att, def) = (attacker, -attacker);
+    let mut p = y * crate::SIZE + x;
+    for _ in 0..CELLS {
+        if b.get(p) != EMPTY || !b.legal(p, att) {
+            return false;
+        }
+        if b.wins_at(p, att) {
+            return true;
+        }
+        b.put(p, att);
+        if b.first_win(def).is_some() {
+            return false; // 방어자가 먼저 5목
+        }
+        let wins = b.win_points(att);
+        if !wins.is_empty() {
+            // 사: 방어자는 5목 자리를 막아야 한다
+            let blocks: Vec<usize> = wins.iter().copied().filter(|&q| def != BLACK || b.legal(q, BLACK)).collect();
+            if blocks.is_empty() || wins.len() >= 2 {
+                return true; // 막을 수 없음 (흑 금수뿐이거나 5목 자리가 둘 이상)
+            }
+            b.put(blocks[0], def);
+            match find_vct_pos(&mut b, att, max_depth, max_nodes, vcf_depth) {
+                Some(seq) => {
+                    p = seq[0];
+                    continue;
+                }
+                None => return false,
+            }
+        }
+        // 삼급 위협이어야 한다: 공격자가 한 번 더 두면 VCF
+        let mut s = VcfSearch::new(max_nodes);
+        if s.attack(&mut b, att, vcf_depth).is_none() {
+            return false;
+        }
+        for d in 0..CELLS {
+            if b.get(d) != EMPTY || !b.legal(d, def) {
+                continue;
+            }
+            if b.wins_at(d, def) {
+                return false;
+            }
+            b.put(d, def);
+            let ok = find_vct_pos(&mut b, att, max_depth, max_nodes, vcf_depth).is_some();
+            b.take(d);
+            if !ok {
+                return false;
+            }
+        }
+        return true;
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -440,6 +520,48 @@ mod tests {
         if let Some(seq) = find_vct(&bb, WHITE, 4, 100_000, 12) {
             assert_ne!(seq[0], (8, 7), "{seq:?}");
         }
+    }
+
+    #[test]
+    fn verify_vct_move_basics() {
+        let b = board(&[(6, 7, WHITE), (7, 7, WHITE), (8, 5, WHITE), (8, 6, WHITE)]);
+        let seq = find_vct(&b, WHITE, 2, 200_000, 12).expect("vct");
+        assert!(verify_vct_move(&b, WHITE, seq[0].0, seq[0].1, 2, 200_000, 12), "찾은 첫 수는 검증을 통과해야 함: {seq:?}");
+        assert!(!verify_vct_move(&b, WHITE, 0, 0, 2, 200_000, 12), "위협이 아닌 수");
+        assert!(!verify_vct_move(&b, WHITE, 7, 7, 2, 200_000, 12), "이미 돌이 있는 칸");
+        // 흑 3-3 금수 자리는 검증도 거절
+        let b = board(&[(6, 7, BLACK), (7, 7, BLACK), (8, 5, BLACK), (8, 6, BLACK)]);
+        assert!(!verify_vct_move(&b, BLACK, 8, 7, 2, 200_000, 12));
+    }
+
+    #[test]
+    fn unknown_defender_vcf_is_not_a_win() {
+        // 방어자 VCF 를 "없다" 고 확인할 노드가 없으면 삼급 위협은 통하지 않는다 (예전에는 통한다고 봤다).
+        // 노드를 아주 적게 주면 사로만 이기는 수순 (VCF) 외에는 찾지 못해야 한다
+        let b = board(&[(6, 7, WHITE), (7, 7, WHITE), (8, 5, WHITE), (8, 6, WHITE)]);
+        for n in [5, 10, 20, 40] {
+            if let Some(seq) = find_vct(&b, WHITE, 2, n, 12) {
+                assert!(verify_vct_move(&b, WHITE, seq[0].0, seq[0].1, 2, 200_000, 12), "노드 {n}: {seq:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn found_vct_first_moves_pass_verification() {
+        // 무작위로 모인 판에서 찾은 VCT 첫 수가 모두 (응수를 줄이지 않는) 검증을 통과해야 한다
+        let mut checked = 0;
+        for (i, b) in crate::equiv_tests::sample_boards(0x5EED, 120).iter().enumerate() {
+            for c in [BLACK, WHITE] {
+                if find_vcf(b, c, 20, 200_000).is_some() {
+                    continue;
+                }
+                if let Some(seq) = find_vct(b, c, 3, 30_000, 12) {
+                    checked += 1;
+                    assert!(verify_vct_move(b, c, seq[0].0, seq[0].1, 3, 100_000, 12), "board {i} color {c}: {seq:?}");
+                }
+            }
+        }
+        assert!(checked > 0, "검증할 VCT 가 하나도 없음");
     }
 
     #[test]

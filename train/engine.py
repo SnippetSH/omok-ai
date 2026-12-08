@@ -142,10 +142,16 @@ class AI:
     VCF_SHALLOW_DEPTH = 4      # VCF 를 먼저 얕게(공격 수 4개까지) 찾아 보는 깊이
     # VCT (vct_depth > 0 일 때, 루트): 내 VCT 가 있으면 두고, 탐색이 고른 수 뒤 상대 VCT 가 생기면 다른 수로 바꾼다
     # (탐색 트리 안의 VCT 는 search.Search.VCT_* 설정을 따른다)
-    VCT_NODES = 100_000        # 내 VCT 탐색 노드 제한 (VCT + 내부 VCF 노드 합)
-    VCT_DEFEND_NODES = 50_000  # 수 하나 뒤 상대 VCT 검사 노드 제한
+    # 노드 제한은 VCT + 내부 VCF 노드 합. 제한에 걸리면 놓치는 쪽으로만 틀린다 (방어자 VCF 를 못 다 보면 위협 실패로 침)
+    VCT_NODES = 300_000        # 내 VCT 탐색 노드 제한
+    VCT_DEFEND_NODES = 150_000 # 수 하나 뒤 상대 VCT 검사 노드 제한
     VCT_DEFEND_CANDIDATES = 8  # 상대 VCT 를 피할 대안으로 검사할 수 (탐색 방문 순) 개수
     VCT_VCF_DEPTH = 12         # VCT 안에서 부르는 VCF 의 깊이 (공격 수 개수)
+    # 루트 안전장치: 찾은 VCT 첫 수를 두기 전에, 방어 응수를 줄이지 않고 (빈칸 전부) 한 번 더 확인한다
+    # (rules.verify_vct_move, 응수마다 노드 이만큼). 통과 못 하면 VCT 수를 두지 않고 탐색으로 넘어간다.
+    # 내 VCT 탐색과 같은 한도여야 한다: 5만이면 진짜 VCT 도 응수 뒤 다시 찾지 못해 막힌 것으로 나왔다 (실제 국면 4/11).
+    # 30만에서 실제 국면 127개 중 실패 0, 검증 시간 평균 24 ms / 최대 0.28 초
+    VCT_VERIFY_NODES = 300_000
 
     TOP_K = 8                  # 샘플링 후보: 모델 상위 몇 수까지
     TOP_P = 0.95               # 샘플링 후보: 누적 확률 상한 (낮은 확률 꼬리 제거)
@@ -349,12 +355,16 @@ class AI:
         if seq:
             self.last_reason = f"VCF 공격 (내 수 {len(seq) // 2 + 1}개로 승리)"
             return idx(seq[0])
-        # 3-1. 내 VCT (사 / 삼급 위협을 이어 이기는 수순)
+        # 3-1. 내 VCT (사 / 삼급 위협을 이어 이기는 수순). 두기 전에 응수를 줄이지 않는 검증을 한 번 더 한다
+        vct_note = ""
         if self.vct_depth > 0:
             seq = rules.find_vct(game.board, me, self.vct_depth, self.VCT_NODES, self.VCT_VCF_DEPTH)
             if seq and idx(seq[0]) in legal:
-                self.last_reason = f"VCT 공격 (내 수 {len(seq) // 2 + 1}개로 승리)"
-                return idx(seq[0])
+                x, y = seq[0]
+                if rules.verify_vct_move(game.board, me, x, y, self.vct_depth, self.VCT_VERIFY_NODES, self.VCT_VCF_DEPTH):
+                    self.last_reason = f"VCT 공격 (내 수 {len(seq) // 2 + 1}개로 승리)"
+                    return idx(seq[0])
+                vct_note = f" (VCT 수 ({x}, {y}) 는 검증에서 막혀 두지 않음)"
         # 탐색: 4, 5 단계 대신 PUCT 로 고른다 (상대 VCF 대응도 트리 안에서 처리)
         if mcts:
             self.search.vcf_depth = self.vcf_depth
@@ -366,7 +376,7 @@ class AI:
             name = "흑" if me == BLACK else "백"
             proven = {1: " — 승리 수순 찾음", -1: " — 막을 수 없음"}.get(r.proven, "")
             self.last_reason = (f"탐색 {r.sims:,}회 ({r.seconds:.1f}초): {name} 승률 {r.winrate * 100:.0f}%, "
-                                f"방문 비율 {r.share * 100:.0f}%{proven}")
+                                f"방문 비율 {r.share * 100:.0f}%{proven}{vct_note}")
             move = r.move
             if self.vct_depth > 0 and r.proven is None:  # 확정 승패 판은 탐색이 고른 수 그대로 (패배면 가장 오래 버티는 수)
                 move, note = self.avoid_opponent_vct(game.board, me, r, legal)

@@ -99,6 +99,8 @@ pub(crate) fn new_win_points(b: &mut Board, x: i32, y: i32, color: i32) -> Vec<(
 pub(crate) struct Search {
     pub(crate) nodes: u32,
     pub(crate) max_nodes: u32,
+    /// 깊이 제한 때문에 더 보지 못한 노드가 있었는지 (새 구현 vcf::Search 와 같은 뜻)
+    pub(crate) depth_cut: bool,
 }
 
 impl Search {
@@ -115,6 +117,7 @@ impl Search {
             return Some(vec![p]);
         }
         if depth == 0 {
+            self.depth_cut = true;
             return None;
         }
 
@@ -179,7 +182,7 @@ impl Search {
 ///       수순이 비어 있지 않으면 첫 수가 지금 둘 수. None 이면 (depth / node 제한 안에서) VCF 없음.
 pub fn find_vcf(board: &Board, attacker: i32, max_depth: u32, max_nodes: u32) -> Option<Vec<(usize, usize)>> {
     let mut b = board.clone();
-    let mut s = Search { nodes: 0, max_nodes };
+    let mut s = Search { nodes: 0, max_nodes, depth_cut: false };
     s.attack(&mut b, attacker, max_depth)
         .map(|v| v.into_iter().map(|(x, y)| (x as usize, y as usize)).collect())
 }

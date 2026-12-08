@@ -80,10 +80,21 @@ impl Vct {
         if self.out() {
             return None;
         }
-        let mut s = VcfSearch { nodes: 0, max_nodes: self.max_nodes - self.nodes };
+        let mut s = VcfSearch { nodes: 0, max_nodes: self.max_nodes - self.nodes, depth_cut: false };
         let r = s.attack(b, att, self.vcf_depth);
         self.nodes += s.nodes;
         r
+    }
+
+    /// 방어자 VCF 가 "확실히 없음" 이 아니면 true (새 구현 vct::Vct::def_may_vcf 와 같음)
+    fn def_may_vcf(&mut self, b: &mut Board, def: i32) -> bool {
+        if self.out() {
+            return true;
+        }
+        let mut s = VcfSearch { nodes: 0, max_nodes: self.max_nodes - self.nodes, depth_cut: false };
+        let r = s.attack(b, def, crate::vct::DEF_VCF_DEPTH);
+        self.nodes += s.nodes;
+        r.is_some() || s.depth_cut || s.nodes > s.max_nodes
     }
 
     /// 공격 후보: 상대 돌 없는 5칸 구간에 공격자 돌이 2개 이상인 곳의 빈칸 (두면 삼 / 사 모양이 됨).
@@ -213,8 +224,8 @@ impl Vct {
             });
         }
         let s = threat?;
-        if self.vcf(b, def).is_some() {
-            return None; // 방어자가 먼저 VCF 로 이김
+        if self.def_may_vcf(b, def) {
+            return None; // 방어자가 먼저 VCF 로 이김 (또는 없다고 확인 못 함)
         }
         // 응수 후보: 방어자가 둘 수 있는 모든 칸 중, 두고 나면 공격자 VCF 수순 s 가 더 이상 통하지 않는 칸.
         // (s 를 다시 두어 보는 것만으로 판정 — 수순의 칸 차지, 방어자의 사(반격), 수순 중 강제 차단이 사가 되는 경우 모두 잡힘)

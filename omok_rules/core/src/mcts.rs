@@ -46,7 +46,7 @@ impl Default for Params {
             vcf_depth: 20,
             vct_depth: 0,
             vct_visits: 16.0,
-            vct_nodes: 3_000,
+            vct_nodes: 6_000,
             vct_vcf_depth: 8,
             max_collisions: 3,
             near_radius: 2,

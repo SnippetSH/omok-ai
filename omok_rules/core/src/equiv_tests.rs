@@ -52,6 +52,12 @@ fn clustered(r: &mut Rng) -> Board {
     b
 }
 
+/// 다른 테스트용: 실제 대국처럼 모인 판만 (위협이 많아 VCT 가 실제로 돈다)
+pub(crate) fn sample_boards(seed: u64, n: usize) -> Vec<Board> {
+    let mut r = Rng(seed);
+    (0..n).map(|_| clustered(&mut r)).collect()
+}
+
 fn boards(seed: u64, n: usize) -> Vec<Board> {
     let mut r = Rng(seed);
     (0..n).map(|i| if i % 2 == 0 { uniform(&mut r) } else { clustered(&mut r) }).collect()

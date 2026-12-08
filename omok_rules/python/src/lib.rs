@@ -94,6 +94,20 @@ fn find_vct(py: Python<'_>, board: &Bound<'_, PyAny>, attacker: i32, max_depth: 
     Ok(py.detach(|| rules::find_vct(&b, att, max_depth, max_nodes, vcf_depth)))
 }
 
+/// attacker 가 (x, y) 에 두면 이기는지 한 번 더 확인 (루트 안전장치). 사면 강제 응수 뒤 다음 수로 이어 가고,
+/// 삼급 위협이면 방어자의 모든 응수 뒤에 공격자에게 VCT (max_depth, 응수마다 노드 max_nodes) 가 남아야 True
+#[pyfunction]
+#[pyo3(signature = (board, attacker, x, y, max_depth = 4, max_nodes = 100_000, vcf_depth = 12))]
+fn verify_vct_move(py: Python<'_>, board: &Bound<'_, PyAny>, attacker: i32, x: usize, y: usize, max_depth: u32,
+                   max_nodes: u32, vcf_depth: u32) -> PyResult<bool> {
+    let b = to_board(board)?;
+    let att = check_color(attacker)?;
+    if x >= rules::SIZE || y >= rules::SIZE {
+        return Err(PyValueError::new_err(format!("좌표가 판 밖입니다: ({x}, {y})")));
+    }
+    Ok(py.detach(|| rules::verify_vct_move(&b, att, x, y, max_depth, max_nodes, vcf_depth)))
+}
+
 /// PUCT 탐색 트리 (train/search.py 의 Search 를 Rust 로 옮긴 것). 신경망 평가는 Python 이 한다.
 ///
 /// 쓰는 법: Mcts(board, to_move, ...설정) → 반복 { boards, sides = select(n); evals = 신경망(boards, sides); feed(evals) }
@@ -110,7 +124,7 @@ struct Mcts {
 impl Mcts {
     #[new]
     #[pyo3(signature = (board, to_move, *, c_puct = 1.5, fpu_reduction = 0.2, top_k = 30, vcf_nodes = 500,
-                        vcf_shallow_depth = 4, vcf_depth = 20, vct_depth = 0, vct_visits = 16.0, vct_nodes = 3_000,
+                        vcf_shallow_depth = 4, vcf_depth = 20, vct_depth = 0, vct_visits = 16.0, vct_nodes = 6_000,
                         vct_vcf_depth = 8, max_collisions = 3, near_radius = 2, near_until_stones = 7))]
     #[allow(clippy::too_many_arguments)]
     fn new(board: &Bound<'_, PyAny>, to_move: i32, c_puct: f64, fpu_reduction: f64, top_k: usize, vcf_nodes: u32,
@@ -220,6 +234,7 @@ fn omok_rules(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(win_points, m)?)?;
     m.add_function(wrap_pyfunction!(find_vcf, m)?)?;
     m.add_function(wrap_pyfunction!(find_vct, m)?)?;
+    m.add_function(wrap_pyfunction!(verify_vct_move, m)?)?;
     m.add("BLACK", rules::BLACK)?;
     m.add("WHITE", rules::WHITE)?;
     m.add("EMPTY", rules::EMPTY)?;

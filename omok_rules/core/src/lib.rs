@@ -189,7 +189,7 @@ mod vct;
 #[cfg(any(test, feature = "reference"))]
 #[doc(hidden)]
 pub mod reference;
-pub use vct::find_vct;
+pub use vct::{find_vct, verify_vct_move};
 pub use vcf::{find_vcf, win_points};
 
 #[cfg(test)]
