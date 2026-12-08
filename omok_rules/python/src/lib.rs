@@ -82,10 +82,22 @@ fn find_vcf(py: Python<'_>, board: &Bound<'_, PyAny>, attacker: i32, max_depth: 
     Ok(py.detach(|| rules::find_vcf(&b, att, max_depth, max_nodes)))
 }
 
+/// attacker 차례의 VCT 수순 [(x, y), ...] (짝수 = 공격, 홀수 = 방어 응수 중 하나). 없으면 None.
+/// max_depth: 자유 위협 수 상한 (0 = VCF 만), max_nodes: VCT + 내부 VCF 노드 합 상한, vcf_depth: 내부 VCF 깊이
+#[pyfunction]
+#[pyo3(signature = (board, attacker, max_depth = 4, max_nodes = 100_000, vcf_depth = 12))]
+fn find_vct(py: Python<'_>, board: &Bound<'_, PyAny>, attacker: i32, max_depth: u32, max_nodes: u32, vcf_depth: u32)
+    -> PyResult<Option<Vec<(usize, usize)>>> {
+    let b = to_board(board)?;
+    let att = check_color(attacker)?;
+    Ok(py.detach(|| rules::find_vct(&b, att, max_depth, max_nodes, vcf_depth)))
+}
+
 #[pymodule]
 fn omok_rules(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(win_points, m)?)?;
     m.add_function(wrap_pyfunction!(find_vcf, m)?)?;
+    m.add_function(wrap_pyfunction!(find_vct, m)?)?;
     m.add("BLACK", rules::BLACK)?;
     m.add("WHITE", rules::WHITE)?;
     m.add("EMPTY", rules::EMPTY)?;

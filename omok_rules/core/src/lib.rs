@@ -273,6 +273,8 @@ pub fn forbidden_points(board: &Board) -> Vec<(usize, usize)> {
 }
 
 mod vcf;
+mod vct;
+pub use vct::find_vct;
 pub use vcf::{find_vcf, win_points};
 
 #[cfg(test)]

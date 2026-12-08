@@ -33,3 +33,11 @@ def win_points(board: Board, color: int) -> list[tuple[int, int]]:
 def find_vcf(board: Board, attacker: int, max_depth: int = 20, max_nodes: int = 200_000) -> list[tuple[int, int]] | None:
     """attacker 차례의 VCF(연속 사로 이기는) 수순. 짝수 번째 = 공격 수, 홀수 번째 = 강제 방어. 없으면 None.
     첫 원소가 지금 둘 수. 흑 공격자는 금수를 두지 않고, 흑 방어자가 금수 자리를 막아야 하면 공격 성공으로 본다."""
+
+def find_vct(board: Board, attacker: int, max_depth: int = 4, max_nodes: int = 100_000,
+             vcf_depth: int = 12) -> list[tuple[int, int]] | None:
+    """attacker 차례의 VCT(사 / 삼급 위협을 이어 이기는) 수순. 짝수 번째 = 공격 수, 홀수 번째 = 방어 응수 중 하나.
+    없거나 제한 안에서 못 찾으면 None. 첫 원소가 지금 둘 수.
+    삼급 위협 = 한 번 더 두면 VCF 가 생기는 수. 방어 응수는 그 VCF 수순의 칸 + 방어자의 반격 사만 보므로
+    드물게 놓친 방어가 있을 수 있다 (찾은 수순은 거의 확실하지만 증명은 아님).
+    max_depth: 자유 위협 수 상한 (0 = VCF 만), max_nodes: VCT + 내부 VCF 노드 합 상한, vcf_depth: 내부 VCF 깊이."""

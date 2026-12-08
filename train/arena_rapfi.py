@@ -33,6 +33,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 from pathlib import Path
 
 from arena import make_opening
@@ -134,6 +135,7 @@ class Rapfi:
 
 _ai: AI | None = None
 _rapfi: Rapfi | None = None
+_current: Game | None = None  # 지금 두는 판 (오류가 나면 그때까지의 수순을 남기려고)
 _cfg: dict = {}
 
 
@@ -152,6 +154,8 @@ def init_worker(cfg: dict, ai: AI | None = None) -> None:
         _ai.think_time = cfg["time"] if cfg["sims"] is None else 600.0
         _ai.max_sims = cfg["sims"] or _ai.max_sims
         _ai.set_level(cfg["level"])  # 위 설정 뒤에 적용 → 난이도에 적힌 항목이 우선 (예: mid 의 탐색 횟수)
+        if cfg.get("vct_depth") is not None:
+            _ai.vct_depth = cfg["vct_depth"]
     start_rapfi()
 
 
@@ -160,12 +164,16 @@ def safe_game(task: tuple[int, list[int], bool]) -> dict:
     try:
         return run_game(task)
     except Exception as e:
+        tb = traceback.format_exc()
         try:
             _rapfi.p.kill()
         except Exception:
             pass
         start_rapfi()
-        return {"k": task[0], "error": f"{type(e).__name__}: {e}"}
+        # 오류 난 판도 기보에 남긴다 (그때까지의 수순 + traceback) → 다시 재현해서 고칠 수 있게
+        g = _current
+        return {"k": task[0], "ai_black": task[2], "error": f"{type(e).__name__}: {e}", "traceback": tb,
+                "moves": list(g.moves) if g is not None else [], "opening_plies": len(task[1])}
 
 
 def dispatch(pool, tasks, workers: int):
@@ -188,8 +196,9 @@ def dispatch(pool, tasks, workers: int):
 
 def run_game(task: tuple[int, list[int], bool]) -> dict:
     """한 판. task = (오프닝 번호, 오프닝, AI 가 흑인지). _ai 가 없으면 Rapfi 가 양쪽을 다 둔다"""
+    global _current
     k, opening, ai_black = task
-    g = Game()
+    g = _current = Game()
     for m in opening:
         g.play(m)
     _rapfi.new_game()
@@ -218,7 +227,8 @@ def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--model", default=None, help="AI 의 export 폴더 (기본: models/ 의 최신)")
     p.add_argument("--no-mcts", action="store_true", help="AI 가 탐색 없이 둔다 (규칙 엔진 + 모델 수)")
-    p.add_argument("--level", default="high", choices=list(AI.LEVELS), help="AI 난이도 (engine.AI.LEVELS: high 상 / mid 중 / low 하 / lowest 최하 / mcts30 블라인드용)")
+    p.add_argument("--level", default="high", choices=list(AI.LEVELS), help="AI 난이도 (engine.AI.LEVELS: high_plus 상+ / high 상 / mid 중 / low 하 / lowest 최하 / mcts30 블라인드용)")
+    p.add_argument("--vct-depth", type=int, default=None, help="AI 의 VCT 깊이 (자유 위협 수, 0 = 끔. 기본: AI 기본값)")
     p.add_argument("--selfplay", action="store_true", help="Rapfi 가 양쪽을 다 둔다 (오프닝마다 한 판)")
     p.add_argument("--openings", type=int, default=50, help="오프닝 수 (판 수 = 오프닝 × 2, --selfplay 면 × 1)")
     p.add_argument("--opening-plies", type=int, default=4, help="오프닝으로 미리 두는 수")
@@ -245,6 +255,7 @@ def main() -> None:
     if not exe.exists():
         sys.exit(f"Rapfi 실행 파일이 없습니다: {exe}")
     cfg = {"model": str(model_dir), "selfplay": args.selfplay, "level": args.level, "time": args.time, "sims": args.sims,
+           "vct_depth": args.vct_depth,
            "rapfi": str(exe.resolve()),
            "rapfi_ms": round((args.rapfi_time or args.time) * 1000), "strength": args.strength,
            "rapfi_threads": args.rapfi_threads, "rapfi_nodes": args.rapfi_nodes, "rapfi_depth": args.rapfi_depth}
@@ -267,7 +278,8 @@ def main() -> None:
         fixed = [seen[k] for k in sorted(seen)]
         args.openings, args.opening_plies, args.minutes = len(fixed), len(fixed[0]), None
     print(("AI    = (없음: Rapfi 가 양쪽을 다 둠)\n" if args.selfplay else
-           f"AI    = {ai.name} (난이도 {args.level}, {'탐색 ' + limit if ai.use_mcts else '탐색 없음'}, {ai.device.type})\n")
+           f"AI    = {ai.name} (난이도 {args.level}, {'탐색 ' + limit if ai.use_mcts else '탐색 없음'}, "
+           f"VCT 깊이 {ai.vct_depth if args.vct_depth is None else args.vct_depth}, {ai.device.type})\n")
           + f"Rapfi = {exe.name} ({', '.join(limits)}, 스레드 {args.rapfi_threads})\n"
           + (f"{args.minutes:g}분 동안" if args.minutes else f"오프닝 {args.openings}개")
           + f" × {1 if args.selfplay else 2}판, 오프닝 {args.opening_plies}수, 동시에 {args.workers}판")
@@ -311,7 +323,12 @@ def main() -> None:
         for r in results:
             if "error" in r:
                 failed += 1
-                print(f"  오프닝 {r['k'] + 1} 버림: {r['error']}", flush=True)
+                tail = r.get("traceback", "").strip().splitlines()[-6:]
+                print(f"  오프닝 {r['k'] + 1} 버림: {r['error']} ({len(r.get('moves', []))}수째)", flush=True)
+                for ln in tail:
+                    print("    " + ln, flush=True)
+                f.write(json.dumps(r, ensure_ascii=False) + "\n")
+                f.flush()
                 if failed > 20:
                     sys.exit("오류가 너무 많아 멈춥니다")
                 continue

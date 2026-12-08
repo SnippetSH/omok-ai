@@ -3,6 +3,7 @@
 - 규칙: omok_rules (렌주, 거짓 금수 미적용). 흑은 정확히 5목, 백은 5목 이상 승리. 흑 금수: 장목 / 4-4 / 3-3
 - AI: 빈 판이면 중앙. 그 외에는 아래 순서 (AI 가 흑이면 금수 칸 제외)
   1) 5목 완성  2) 상대 5목 자리 막기  3) 내 VCF 첫 수   ← 여기까지는 확정된 수라 항상 같은 수를 둔다
+  (vct_depth > 0 이면 3-1) 내 VCT 첫 수, 그리고 탐색이 고른 수 뒤 상대 VCT 가 생기면 방문 순 다른 후보로 바꾼다)
   그다음은 설정에 따라
   - use_mcts (가치 헤드가 있는 모델만): search.py 의 PUCT 탐색으로 고른다. 온도는 방문 횟수에 적용
   - 아니면  4) 상대 VCF 가 있으면 모델 상위 후보 중 상대 VCF 를 없애는 수  5) 모델 수
@@ -25,6 +26,52 @@ from search import Result, Search, near_cells
 
 N = 15
 BLACK, WHITE, EMPTY = 1, -1, 0
+
+
+WHITE_WIN_SEARCH_EMPTIES = 12  # 백 강제승 여부를 끝까지 따지는 빈칸 수 상한 (넘으면 따지지 않고 무승부로 봄)
+
+
+def white_forces_win(board: list[int]) -> bool:
+    """흑이 방금 패스한 판 (백 차례) 에서 백이 흑의 어떤 응수에도 이길 수 있는지, 남은 빈칸을 끝까지 따진다.
+    규칙: 흑은 둘 칸이 없거나 원하면 패스, 백은 패스하면 연속 패스로 무승부 (= 이기려면 계속 둬야 함), 판이 차면 무승부.
+    흑이 이길 수 없는 이유: 백은 언제든 패스해서 무승부로 만들 수 있다 → 결과는 백 승 / 무승부 둘 중 하나.
+    빈칸이 WHITE_WIN_SEARCH_EMPTIES 보다 많으면 False (판이 거의 찼을 때만 불리므로 실제로는 오지 않음)"""
+    b = list(board)
+    if b.count(EMPTY) > WHITE_WIN_SEARCH_EMPTIES:
+        return False
+    memo: dict[tuple[tuple[int, ...], int], bool] = {}
+
+    def white_turn() -> bool:
+        key = (tuple(b), WHITE)
+        if key not in memo:
+            res = False
+            for p in [q for q in range(N * N) if b[q] == EMPTY]:
+                b[p] = WHITE
+                res = rules.check_win(b, p % N, p // N) or (EMPTY in b and black_turn())
+                b[p] = EMPTY
+                if res:
+                    break
+            memo[key] = res
+        return memo[key]
+
+    def black_turn() -> bool:
+        """백이 이기려면 흑의 모든 선택 (패스 포함) 뒤에도 이겨야 한다"""
+        key = (tuple(b), BLACK)
+        if key not in memo:
+            res = white_turn()  # 흑 패스 (둘 칸이 없을 때도 이 경우)
+            if res:
+                forbidden = {y * N + x for x, y in rules.forbidden_points(b)}
+                for p in [q for q in range(N * N) if b[q] == EMPTY and q not in forbidden]:
+                    b[p] = BLACK
+                    ok = not rules.check_win(b, p % N, p // N) and EMPTY in b and white_turn()
+                    b[p] = EMPTY
+                    if not ok:
+                        res = False
+                        break
+            memo[key] = res
+        return memo[key]
+
+    return white_turn()
 
 
 def latest_export(models_dir: Path) -> Path:
@@ -50,6 +97,9 @@ class Game:
         b[p] = BLACK
         return rules.is_forbidden(b, p % N, p // N)
 
+    # 빈칸이 이만큼 이하일 때만 "흑이 둘 곳이 전부 금수인지" 검사한다 (판이 거의 찼을 때만 생기는 일)
+    NO_MOVE_CHECK_EMPTIES = 40
+
     def play(self, p: int) -> None:
         color = self.to_move
         self.board[p] = color
@@ -58,6 +108,17 @@ class Game:
             self.winner = color
         elif len(self.moves) == N * N:
             self.winner = 0
+        elif color == WHITE and self.black_has_no_move():
+            # 흑이 둘 수 있는 칸이 없음 (남은 빈칸이 전부 금수) → 흑은 패스. 렌주에서는 백이 계속 둘 수 있고, 연속 패스면 무승부.
+            # 남은 칸이 몇 개뿐이라 끝까지 다 따져서 결과를 정한다: 백이 억지로 이길 수 있으면 백 승, 아니면 무승부
+            self.winner = WHITE if white_forces_win(self.board) else 0
+
+    def black_has_no_move(self) -> bool:
+        """흑 차례 판에서 남은 빈칸이 전부 흑 금수인지 (빈칸이 많으면 검사하지 않고 False)"""
+        empties = self.board.count(EMPTY)
+        if empties == 0 or empties > self.NO_MOVE_CHECK_EMPTIES:
+            return False
+        return len(rules.forbidden_points(self.board)) == empties
 
     def undo(self) -> None:
         if self.moves:
@@ -77,6 +138,12 @@ class AI:
     DEFEND_SAMPLE = 3          # 온도 > 0 일 때 상대 VCF 를 막는 안전한 수를 몇 개까지 모아 뽑을지
     DEFEND_DEPTH = 3           # 방어 후보가 사일 때 "상대 강제 차단 → 다시 방어" 를 몇 번까지 따라갈지
     VCF_SHALLOW_DEPTH = 4      # VCF 를 먼저 얕게(공격 수 4개까지) 찾아 보는 깊이
+    # VCT (vct_depth > 0 일 때, 루트): 내 VCT 가 있으면 두고, 탐색이 고른 수 뒤 상대 VCT 가 생기면 다른 수로 바꾼다
+    # (탐색 트리 안의 VCT 는 search.Search.VCT_* 설정을 따른다)
+    VCT_NODES = 100_000        # 내 VCT 탐색 노드 제한 (VCT + 내부 VCF 노드 합)
+    VCT_DEFEND_NODES = 50_000  # 수 하나 뒤 상대 VCT 검사 노드 제한
+    VCT_DEFEND_CANDIDATES = 8  # 상대 VCT 를 피할 대안으로 검사할 수 (탐색 방문 순) 개수
+    VCT_VCF_DEPTH = 12         # VCT 안에서 부르는 VCF 의 깊이 (공격 수 개수)
 
     TOP_K = 8                  # 샘플링 후보: 모델 상위 몇 수까지
     TOP_P = 0.95               # 샘플링 후보: 누적 확률 상한 (낮은 확률 꼬리 제거)
@@ -84,6 +151,7 @@ class AI:
     # 난이도 (set_level). 사람이 세다고 느끼는 것은 탐색 횟수보다 VCF (긴 강제 수순) 쪽이라, 낮출 때는 VCF 부터 줄인다.
     # 5목 완성 / 상대 사 막기는 어느 단계에서나 한다 (이것까지 빼면 약한 게 아니라 이상하게 둔다).
     LEVELS = {
+        "high_plus": {"vct_depth": 4},                                  # 상+: 상 + VCT (자유 위협 4개까지, 루트 + 탐색 트리 안). 모델 sep_20815 기준으로 잼
         "high": {},                                                     # 상: 기본 설정 그대로 (탐색 + VCF 끝까지)
         "mid": {"max_sims": 300, "vcf_depth": 3, "margin": 0.08},       # 중: 탐색 300회, VCF 는 공격 수 3개까지, 승률 8%p 안에서 무작위
         "low": {"max_sims": 50, "vcf_depth": 2, "temperature": 1.0},    # 하: 탐색 50회, VCF 는 공격 수 2개까지, 온도 1 (방문 횟수로 뽑기)
@@ -106,6 +174,7 @@ class AI:
         self.progress_every = 0.1  # on_progress 를 부르는 간격 (초)
         self.temperature = 0.0     # 0 = 항상 1순위
         self.vcf_depth = 20        # VCF 를 공격 수 몇 개까지 볼지 (20 = 끝까지, 0 = 안 봄)
+        self.vct_depth = 0         # VCT 를 자유 위협 몇 개까지 볼지 (0 = 안 봄, 실험 중이라 기본은 끔)
         self.margin = 0.0          # 탐색 결과에서 최선과 승률 차이가 이 안인 수 중 하나를 고르게 뽑기 (0 = 끔)
         self.rng = random.Random()
         self.last_reason = ""
@@ -189,6 +258,30 @@ class AI:
         legal = [j for j in ranked if b[j] == EMPTY and j not in forbidden]
         return any(self.is_safe(b, me, j, depth - 1, ranked, memo) for j in self.defend_candidates(legal, opp_seq))
 
+    def opponent_vct_after(self, board: list[int], me: int, p: int) -> list[tuple[int, int]] | None | bool:
+        """me 가 p 에 둔 뒤 상대에게 VCT 가 있으면 그 수순, 없으면 None.
+        p 가 이기는 수거나 사(四)면 False (상대가 막아야 하므로 이 검사로는 판단하지 않음)"""
+        b = list(board)
+        b[p] = me
+        if rules.check_win(b, p % N, p // N) or rules.win_points(b, me):
+            return False
+        return rules.find_vct(b, -me, self.vct_depth, self.VCT_DEFEND_NODES, self.VCT_VCF_DEPTH)
+
+    def avoid_opponent_vct(self, board: list[int], me: int, r: Result, legal: set[int]) -> tuple[int, str]:
+        """탐색이 고른 수 뒤 상대에게 VCT 가 생기면, 방문 많은 순 후보 (+ 상대 VCT 수순의 칸) 중 VCT 가 안 생기는 수로 바꾼다.
+        반환: (둘 수, last_reason 에 덧붙일 설명)"""
+        seq = self.opponent_vct_after(board, me, r.move)
+        if not seq:
+            return r.move, ""
+        ranked = [m for m, _ in sorted(r.visits.items(), key=lambda kv: -kv[1])
+                  if m != r.move and m in legal and r.winrates.get(m, 1.0) > 0.0]
+        cells = [y * N + x for x, y in seq[::2]]  # 상대 공격 수 자리
+        cands = list(dict.fromkeys(ranked[:self.VCT_DEFEND_CANDIDATES] + [c for c in cells if c in legal]))
+        for m in cands:
+            if self.opponent_vct_after(board, me, m) is None:
+                return m, f" → 상대 VCT 를 피해 {'방문 ' + str(r.visits[m]) + '회' if m in r.visits else 'VCT 수순 칸'} 수로 바꿈"
+        return r.move, " (상대 VCT 를 피할 수 있는 후보 없음)"
+
     def sample(self, moves: list[int], p: list[float]) -> tuple[int, str]:
         """moves(확률 내림차순) 중 온도에 따라 하나 고름. 반환: (수, 설명)"""
         if self.temperature <= 0 or len(moves) == 1:
@@ -236,9 +329,16 @@ class AI:
         if seq:
             self.last_reason = f"VCF 공격 (내 수 {len(seq) // 2 + 1}개로 승리)"
             return idx(seq[0])
+        # 3-1. 내 VCT (사 / 삼급 위협을 이어 이기는 수순)
+        if self.vct_depth > 0:
+            seq = rules.find_vct(game.board, me, self.vct_depth, self.VCT_NODES, self.VCT_VCF_DEPTH)
+            if seq and idx(seq[0]) in legal:
+                self.last_reason = f"VCT 공격 (내 수 {len(seq) // 2 + 1}개로 승리)"
+                return idx(seq[0])
         # 탐색: 4, 5 단계 대신 PUCT 로 고른다 (상대 VCF 대응도 트리 안에서 처리)
         if mcts:
             self.search.vcf_depth = self.vcf_depth
+            self.search.vct_depth = self.vct_depth
             r = self.last_result = self.search.run(game.board, me, self.think_time, self.max_sims,
                                                    temperature=self.temperature, rng=self.rng,
                                                    progress=self.on_progress, progress_every=self.progress_every,
@@ -247,7 +347,11 @@ class AI:
             proven = {1: " — 승리 수순 찾음", -1: " — 막을 수 없음"}.get(r.proven, "")
             self.last_reason = (f"탐색 {r.sims:,}회 ({r.seconds:.1f}초): {name} 승률 {r.winrate * 100:.0f}%, "
                                 f"방문 비율 {r.share * 100:.0f}%{proven}")
-            return r.move
+            move = r.move
+            if self.vct_depth > 0 and r.proven is None:  # 확정 승패 판은 탐색이 고른 수 그대로 (패배면 가장 오래 버티는 수)
+                move, note = self.avoid_opponent_vct(game.board, me, r, legal)
+                self.last_reason += note
+            return move
         # 4. 상대 VCF 막기: 모델 상위 후보 중 두고 나서 상대 VCF 가 사라지는 수 (사로 한 수 미루기만 하는 수는 제외)
         opp_seq = self.find_vcf(game.board, opp, self.VCF_NODES)
         if opp_seq:

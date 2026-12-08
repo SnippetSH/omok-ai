@@ -12,6 +12,7 @@ train_cnn.py 와 같은 점 (결과를 바로 비교하기 위해)
   (train_cnn 의 ReduceLROnPlateau 는 patience 5 라 10 epoch 안에서는 거의 줄지 않았다)
   학습률이 전체 step 수에 맞춰 정해지므로, --resume 으로 이어서 할 때는 --epochs 를 처음과 같게 준다.
 - 매 epoch 끝에 {run}_last.pt 도 저장 (중간에 끊겼을 때 --resume 용)
+  --save-every-epoch 이면 {run}_epNN.pt (가중치만) 도 epoch 마다 따로 남긴다
 
 사용 (train 폴더에서)
     uv run python train_resnet.py
@@ -62,6 +63,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--resume", default=None, help="이어서 학습할 체크포인트 (*_last.pt). --epochs 는 처음과 같게")
     p.add_argument("--init", default=None, help="이 모델의 가중치에서 시작 (export 폴더 또는 체크포인트 .pt). "
                                                 "옵티마이저와 학습률 일정은 새로 시작한다 — 다른 데이터로 조금만 더 학습할 때")
+    p.add_argument("--save-every-epoch", action="store_true",
+                   help="매 epoch 가중치를 {run}_epNN.pt 로 따로 남긴다 (옵티마이저 제외, --init 으로 쓸 수 있는 형식)")
     p.add_argument("--no-progress", action="store_true", help="tqdm 진행 표시 끄기 (로그 파일용)")
     return p.parse_args()
 
@@ -171,6 +174,8 @@ def main() -> None:
             torch.save(ck, best_path)
             print(f"  saved {best_path} (val acc {best:.4f})", flush=True)
         torch.save(ck, last_path)
+        if args.save_every_epoch:  # val acc 최고가 아닌 epoch (예: vloss 최저) 도 나중에 고를 수 있게
+            torch.save({k: v for k, v in ck.items() if k != "optimizer"}, out_dir / f"{run}_ep{epoch + 1:02d}.pt")
 
     (out_dir / f"{run}.json").write_text(json.dumps({"best_val_acc": best, "config": config, "args": vars(args)},
                                                     indent=2, ensure_ascii=False), encoding="utf-8")

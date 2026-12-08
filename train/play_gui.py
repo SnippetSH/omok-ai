@@ -8,15 +8,21 @@
 - 상태 표시의 "모델 평가" 는 수읽기 없는 모델 승률, "AI 판단" 의 승률은 탐색을 거친 값
 - AI 는 별도 스레드에서 생각한다 (그동안 새 게임 / 무르기는 잠김)
 - 탐색 중에는 0.1초마다 "지금 탐색이 많이 들여다본 수" 를 초록 점으로 표시 (크기 = 방문 비율)
+- 기보 저장: 판이 끝나면 (또는 끝나기 전에 새 게임 / 창 닫기) --log-dir 에 한 판씩 json 으로 남긴다
+  (설정, 시작 국면, 수순, AI 수마다 이유 / 탐색 승률 / 탐색 횟수)
+- --start: 이 국면에서 시작 (새 게임도 이 국면으로, 무르기는 이 국면까지만)
 
 사용 (train 폴더에서)
     uv run python play_gui.py                     # models/ 안의 가장 최근 export 폴더 사용
     uv run python play_gui.py --model models/20261202_224817
+    uv run python play_gui.py --vct-depth 4 --start "7,7 8,8 8,9 6,9 5,10 9,8"   # x,y 를 둔 순서대로 (흑부터)
 """
 from __future__ import annotations
 
 import argparse
+import json
 import sys
+import time
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QThread, QTimer, Signal
@@ -170,11 +176,16 @@ class BoardView(QWidget):
 class MainWindow(QMainWindow):
     SIMS_TIME_CAP = 60.0  # 횟수로 제한할 때의 시간 상한 (초). GPU 를 다른 작업이 쓰고 있어 느릴 때 끝없이 기다리지 않게
 
-    def __init__(self, ai: AI) -> None:
+    def __init__(self, ai: AI, start_moves: list[int] | None = None, log_dir: Path | None = None) -> None:
         super().__init__()
         self.ai = ai
+        self.start_moves = list(start_moves or [])
+        self.log_dir = log_dir
         self.game = Game()
         self.human = BLACK
+        self.ai_log: list[dict] = []   # 이번 판 AI 수마다 {ply, move, reason, winrate, sims, seconds}
+        self.undos = 0
+        self.saved_path: Path | None = None  # 이번 판을 저장한 파일 (저장 전이면 None)
         self.thinker: Thinker | None = None  # AI 가 생각 중이면 그 스레드
         self.shown_probs: list[float] | None = None
         self.thinking: dict[int, int] | None = None  # AI 가 탐색 중일 때 {수: 방문 횟수} (초록 점으로 표시)
@@ -283,20 +294,52 @@ class MainWindow(QMainWindow):
         return self.game.winner is None and self.game.to_move == self.human
 
     def new_game(self) -> None:
+        if hasattr(self, "game") and self.saved_path is None:
+            self.save_game()  # 끝나지 않은 판도 남긴다
         self.game = Game()
+        for m in self.start_moves:
+            self.game.play(m)
+        self.ai_log, self.undos, self.saved_path = [], 0, None
         self.human = BLACK if self.color_group.checkedId() == 0 else WHITE
         self.refresh()
         self.schedule_ai()
 
     def undo(self) -> None:
-        # 내 차례로 돌아올 때까지 되돌림 (AI 수 + 내 수)
-        if not self.game.moves:
+        # 내 차례로 돌아올 때까지 되돌림 (AI 수 + 내 수). 시작 국면 밑으로는 안 내려감
+        start = len(self.start_moves)
+        if len(self.game.moves) <= start:
             return
         self.game.undo()
-        while self.game.moves and self.game.to_move != self.human:
+        while len(self.game.moves) > start and self.game.to_move != self.human:
             self.game.undo()
+        self.ai_log = [e for e in self.ai_log if e["ply"] < len(self.game.moves)]
+        self.undos += 1
+        self.saved_path = None  # 끝난 판을 무르고 이어 두면 새로 저장
         self.refresh()
         self.schedule_ai()
+
+    def save_game(self) -> None:
+        """이번 판을 log_dir 에 json 하나로 저장 (시작 국면 뒤로 둔 수가 없으면 저장 안 함)"""
+        g = self.game
+        if self.log_dir is None or len(g.moves) <= len(self.start_moves):
+            return
+        xy = lambda m: [m % N, m // N]
+        name = {BLACK: "흑", WHITE: "백"}
+        result = ("진행 중" if g.winner is None else "무승부" if g.winner == 0 else
+                  f"{name[g.winner]} 승 ({'사람' if g.winner == self.human else 'AI'})")
+        rec = {
+            "saved_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "model": self.ai.name, "vct_depth": self.ai.vct_depth, "temperature": self.ai.temperature,
+            "limit": (f"{self.ai.max_sims}회" if self.limit_btn.isChecked() else f"{self.ai.think_time}초"),
+            "use_search": self.ai.use_search, "use_mcts": self.ai.use_mcts,
+            "human": name[self.human], "start_moves": [xy(m) for m in self.start_moves],
+            "moves": [xy(m) for m in g.moves], "winner": g.winner, "result": result, "undos": self.undos,
+            "ai_moves": self.ai_log,
+        }
+        self.log_dir.mkdir(parents=True, exist_ok=True)
+        path = self.log_dir / time.strftime("%Y%m%d_%H%M%S.json")
+        path.write_text(json.dumps(rec, ensure_ascii=False, indent=1), encoding="utf-8")
+        self.saved_path = path
 
     def human_move(self, i: int) -> None:
         g = self.game
@@ -306,6 +349,8 @@ class MainWindow(QMainWindow):
             self.status.setText("<span style='color:#c0392b'>금수 자리입니다 (장목 / 4-4 / 3-3).</span>")
             return
         g.play(i)
+        if g.winner is not None:
+            self.save_game()
         self.refresh()
         self.schedule_ai()
 
@@ -337,7 +382,13 @@ class MainWindow(QMainWindow):
         self.thinking = None
         self.new_btn.setEnabled(True)
         self.undo_btn.setEnabled(True)
+        r = self.ai.last_result
+        self.ai_log.append({"ply": len(self.game.moves), "move": [move % N, move // N], "reason": self.ai.last_reason,
+                            "winrate": None if r is None else round(r.winrate, 4),
+                            "sims": None if r is None else r.sims, "seconds": None if r is None else round(r.seconds, 2)})
         self.game.play(move)
+        if self.game.winner is not None:
+            self.save_game()
         self.refresh()
 
     def closeEvent(self, e) -> None:
@@ -345,6 +396,8 @@ class MainWindow(QMainWindow):
             self.thinker.done.disconnect()
             self.thinker.progress.disconnect()
             self.thinker.wait()
+        if self.saved_path is None:
+            self.save_game()
         super().closeEvent(e)
 
     def refresh(self) -> None:
@@ -366,6 +419,8 @@ class MainWindow(QMainWindow):
             text += f"<br>마지막 수: ({last % N}, {last // N})"
             if len(g.moves) % 2 == (0 if self.human == BLACK else 1) and self.ai.last_reason:
                 text += f"<br><small>AI 판단: {self.ai.last_reason}</small>"
+        if self.saved_path is not None:
+            text += f"<br><small>기보 저장: {self.saved_path.name}</small>"
         self.status.setText(text)
         self.view.update()
 
@@ -373,10 +428,27 @@ class MainWindow(QMainWindow):
 def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--model", default=None, help="export 폴더 (model_structure.json + model_weights.pt)")
+    p.add_argument("--vct-depth", type=int, default=0,
+                   help="AI 의 VCT 깊이 (자유 위협 수, 0 = 끔). 켜면 루트에서 내 VCT / 상대 VCT 회피, 탐색 트리 안에서도 VCT 검사")
+    p.add_argument("--start", default="", help='시작 국면: 둔 순서대로 "x,y x,y ..." (흑부터)')
+    p.add_argument("--log-dir", default=str(Path(__file__).parent.parent / "scratch" / "gui_games"),
+                   help="기보 저장 폴더 (빈 문자열이면 저장 안 함)")
     args = p.parse_args()
     model_dir = Path(args.model) if args.model else latest_export(Path(__file__).parent / "models")
+    start, check = [], Game()
+    for tok in args.start.split():
+        x, y = map(int, tok.split(","))
+        m = y * N + x
+        if not (0 <= x < N and 0 <= y < N) or check.board[m] != EMPTY or check.winner is not None:
+            sys.exit(f"--start 의 수 {tok} 를 둘 수 없습니다")
+        check.play(m)
+        start.append(m)
     app = QApplication(sys.argv)
-    win = MainWindow(AI(model_dir))
+    ai = AI(model_dir)
+    ai.vct_depth = args.vct_depth
+    win = MainWindow(ai, start, Path(args.log_dir) if args.log_dir else None)
+    if args.vct_depth:
+        win.setWindowTitle(f"{win.windowTitle()} + VCT 깊이 {args.vct_depth}")
     win.show()
     sys.exit(app.exec())
 

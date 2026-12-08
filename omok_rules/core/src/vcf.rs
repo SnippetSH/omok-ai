@@ -9,7 +9,7 @@
 use super::*;
 
 /// (x, y) 가 빈칸일 때, color 가 두면 승리(흑 정확히 5, 백 5 이상)인지
-fn wins_at(b: &mut Board, x: i32, y: i32, color: i32) -> bool {
+pub(crate) fn wins_at(b: &mut Board, x: i32, y: i32, color: i32) -> bool {
     b.set(x, y, color);
     let win = DIRS.iter().any(|&d| {
         let r = run_len(b, x, y, d, color);
@@ -20,7 +20,7 @@ fn wins_at(b: &mut Board, x: i32, y: i32, color: i32) -> bool {
 }
 
 /// color 가 (x, y) 에 둘 수 있는지 (흑은 금수 불가, 단 5목은 허용)
-fn legal(b: &mut Board, x: i32, y: i32, color: i32) -> bool {
+pub(crate) fn legal(b: &mut Board, x: i32, y: i32, color: i32) -> bool {
     if color != BLACK {
         return true;
     }
@@ -31,7 +31,7 @@ fn legal(b: &mut Board, x: i32, y: i32, color: i32) -> bool {
 }
 
 /// 판의 모든 5칸 구간 중 상대 돌 없이 color 돌이 `stones` 개인 구간의 빈칸들 (중복 제거, 순서 고정)
-fn window_empties(b: &Board, color: i32, stones: usize) -> Vec<(i32, i32)> {
+pub(crate) fn window_empties(b: &Board, color: i32, stones: usize) -> Vec<(i32, i32)> {
     let mut mark = [false; CELLS];
     let mut out = Vec::new();
     let n = SIZE as i32;
@@ -67,7 +67,7 @@ fn window_empties(b: &Board, color: i32, stones: usize) -> Vec<(i32, i32)> {
 }
 
 /// color 가 한 수에 이길 수 있는 빈칸 전체 (5칸 구간에 4개 있는 곳만 실제 검사)
-fn all_win_points(b: &mut Board, color: i32) -> Vec<(i32, i32)> {
+pub(crate) fn all_win_points(b: &mut Board, color: i32) -> Vec<(i32, i32)> {
     let mut out: Vec<(i32, i32)> = window_empties(b, color, 4)
         .into_iter()
         .filter(|&(x, y)| wins_at(b, x, y, color))
@@ -82,7 +82,7 @@ fn four_candidates(b: &Board, color: i32) -> Vec<(i32, i32)> {
 }
 
 /// (x, y) 에 방금 color 를 둔 뒤, 그 수를 지나는 4개 줄 위에 생긴 color 의 승리 칸
-fn new_win_points(b: &mut Board, x: i32, y: i32, color: i32) -> Vec<(i32, i32)> {
+pub(crate) fn new_win_points(b: &mut Board, x: i32, y: i32, color: i32) -> Vec<(i32, i32)> {
     let mut out: Vec<(i32, i32)> = Vec::new();
     for &(dx, dy) in &DIRS {
         for t in -4..=4 {
@@ -95,14 +95,14 @@ fn new_win_points(b: &mut Board, x: i32, y: i32, color: i32) -> Vec<(i32, i32)> 
     out
 }
 
-struct Search {
-    nodes: u32,
-    max_nodes: u32,
+pub(crate) struct Search {
+    pub(crate) nodes: u32,
+    pub(crate) max_nodes: u32,
 }
 
 impl Search {
     /// 공격자 차례. 성공하면 공격자 수부터 시작하는 수순 (공격, 방어, 공격, ..., 마지막 공격)
-    fn attack(&mut self, b: &mut Board, att: i32, depth: u32) -> Option<Vec<(i32, i32)>> {
+    pub(crate) fn attack(&mut self, b: &mut Board, att: i32, depth: u32) -> Option<Vec<(i32, i32)>> {
         self.nodes += 1;
         if self.nodes > self.max_nodes {
             return None;

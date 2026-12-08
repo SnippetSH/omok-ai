@@ -61,12 +61,23 @@ r.find_vcf(board, r.WHITE)      # 백 차례 VCF 수순 [(x, y), ...] (짝수 = 
 흑 방어자가 금수 자리를 막아야 하면 공격 성공으로 본다. 방어자가 막으면서 반격 사를 만들면 공격자는
 그 자리를 막으면서 사를 이어 가야 한다. 후보 수는 "5칸 구간에 내 돌 3개 + 빈칸 2개" 인 곳만 본다.
 
+## VCT (`core/src/vct.rs`)
+
+사 또는 삼급 위협을 이어 이기는 수순 탐색. `find_vct(board, attacker, max_depth=4, max_nodes=100_000, vcf_depth=12)`.
+
+- 위협은 모양이 아니라 결과로 본다: 사 = 5목 자리가 생김, 삼급 위협 = 한 번 더 두면 VCF 가 있음.
+- 삼급 위협에 대한 방어 응수: 어떤 방어든 공격자의 VCF 수순 S 를 깨야 하므로, 판의 모든 빈칸에 방어자 돌을 놓고
+  S 를 다시 두어 봐서 깨지는 칸만 응수로 본다 (S 의 칸 차지, 반격 사, 방어 돌이 수순 중 강제 차단과 이어져 사가 되는 경우 포함).
+  방어자에게 VCF 가 있으면 위협은 실패. 남은 근사: 제한 안에서 못 찾는 긴 방어자 VCF 가 있으면 거짓 승리가 될 수 있다.
+- `max_depth` = 공격자의 자유 위협 수 (상대 사를 막는 강제 수는 세지 않음, 0 = VCF 만). 깊이 0 부터 하나씩 늘려 찾는다 (반복 심화).
+  `max_nodes` 는 VCT 노드와 내부 VCF 노드의 합. 같은 판에서 실패한 결과는 해시로 기억해 다시 찾지 않는다.
+
 ## WASM
 
-`wasm-bindgen` 버전은 CLI 와 정확히 맞아야 한다 (현재 `=0.2.93`).
+`wasm-bindgen` 버전은 CLI 와 정확히 맞아야 한다 (현재 `=0.2.130`).
 
 ```powershell
 cd omok_rules
 cargo build --release --target wasm32-unknown-unknown -p omok-rules-wasm
-<wasm-bindgen 0.2.93> --target web --out-dir <출력 폴더> target\wasm32-unknown-unknown\release\omok_rules_wasm.wasm
+<wasm-bindgen 0.2.130> --target web --out-dir <출력 폴더> target\wasm32-unknown-unknown\release\omok_rules_wasm.wasm
 ```

@@ -62,7 +62,7 @@ def near_cells(board: list[int], radius: int = NEAR_RADIUS) -> set[int] | None:
 
 class Node:
     __slots__ = ("to_move", "proven", "win_move", "refutation", "forced", "pending", "v0", "forbidden",
-                 "moves", "P", "Nc", "W", "dead", "children")
+                 "moves", "P", "Nc", "W", "dead", "children", "vct_checked")
 
     def __init__(self, to_move: int) -> None:
         self.to_move = to_move
@@ -73,6 +73,7 @@ class Node:
         self.pending = False                # 규칙으로는 확정되지 않아 모델 평가를 기다리는 중 (후보/가치가 아직 없음)
         self.v0: float | None = None        # 모델 가치 (둘 차례 기준, -1 ~ 1)
         self.forbidden: set[int] = set()    # 흑 차례일 때 금수 칸
+        self.vct_checked = False            # VCT 검사를 이미 했는지 (탐색이 자주 지나가는 노드만 한 번)
         self.moves: list[int] = []
         self.children: list[Node | None] = []
 
@@ -109,6 +110,11 @@ class Search:
     # 8 → 32 는 +10~25% 뿐), 한 묶음 안의 내려가기는 서로의 결과를 모르고 가므로 탐색 한 번의 질은 떨어진다.
     # 같은 시간 대국 (0.5초/수, 20판씩): 8 vs 1 = 12:8, 32 vs 1 = 13:6 (1무), 32 vs 8 = 8:12
     BATCH = 8
+    # 트리 안 VCT: 노드마다 부르기엔 비싸서 (실패하는 탐색도 노드 제한까지 돌아 수 ms), 방문이 VCT_VISITS 번 이상 쌓인
+    # 노드 (= 탐색이 진지하게 보는 갈래) 에서만 한 번 검사한다. 찾으면 그 노드는 둘 차례의 승리로 확정 (VCF 와 같은 처리)
+    VCT_VISITS = 16       # 8 이면 수당 +50% 시간, 16 이면 +30% (1600회 기준, 실제 대국 국면 40개)
+    VCT_NODES = 3_000      # 트리 안 VCT 노드 제한 (VCT + 내부 VCF 합)
+    VCT_VCF_DEPTH = 8      # 트리 안 VCT 가 부르는 VCF 깊이
     MAX_COLLISIONS = 3     # 한 묶음에서 충돌(이미 평가 대기 중인 잎에 도착)이 이만큼 나면 그만 모으고 평가
 
     def __init__(self, model: OmokCNN, device: torch.device) -> None:
@@ -118,6 +124,8 @@ class Search:
         self.board: list[int] = []
         self.expanded = 0
         self.vcf_depth = 20  # VCF 를 공격 수 몇 개까지 볼지 (20 = 끝까지, 0 = 안 봄). 난이도를 낮출 때 줄인다 (engine.AI.LEVELS)
+        self.vct_depth = 0   # 트리 안 VCT 의 자유 위협 수 (0 = 안 봄). engine.AI.vct_depth 를 따른다
+        self.vct_calls = self.vct_hits = 0  # 마지막 run 의 트리 안 VCT 호출 / 찾은 횟수
 
     # ── 모델 / 규칙 ──
     @torch.inference_mode()
@@ -241,6 +249,21 @@ class Search:
         이미 평가 대기 중인 잎에 닿으면 (충돌) 도착한 노드 대신 None"""
         b, path, node = self.board, [], root
         while node.proven is None and not node.pending:
+            if path and self.vct_depth > 0 and not node.vct_checked and not node.forced and node.Nc.sum() >= self.VCT_VISITS:
+                node.vct_checked = True
+                self.vct_calls += 1
+                seq = rules.find_vct(b, node.to_move, self.vct_depth, self.VCT_NODES, self.VCT_VCF_DEPTH)
+                if seq:  # 둘 차례의 승리 확정. 부모의 후보에 그 수순의 칸을 더한다 (상대 VCF 반박과 같은 처리)
+                    self.vct_hits += 1
+                    node.proven, node.win_move = 1, seq[0][1] * N + seq[0][0]
+                    node.refutation = [y * N + x for x, y in seq]
+                    parent, k = path[-1]
+                    if not parent.forced:
+                        mv = parent.moves[k]
+                        b[mv] = 0
+                        self.add_candidates(parent, node.refutation)
+                        b[mv] = parent.to_move
+                    break
             k = self.select(node)
             mv = node.moves[k]
             child = node.children[k]
@@ -322,6 +345,7 @@ class Search:
         margin > 0 (난이도 낮추기): 최다 방문 수와 승률 차이가 margin (0 ~ 1) 이내인 수 중 하나를 고르게 뽑는다 (온도 대신)"""
         t0 = t_shown = time.perf_counter()
         self.board, self.expanded = list(board), 0
+        self.vct_calls = self.vct_hits = 0
         root = self.expand(to_move)
         sims = 0
         if len(root.moves) == 1:  # 둘 수가 하나뿐 (상대 사 막기): 승률만 잠깐 본다
@@ -333,11 +357,23 @@ class Search:
                 progress({m: int(n) for m, n in zip(root.moves, root.Nc) if n > 0})
         seconds = time.perf_counter() - t0
         if not root.moves:  # 펼치기 전에 확정 (5목 자리 / VCF / 못 막는 사 / 둘 곳 없음)
-            move = root.win_move if root.win_move is not None else self.any_legal(to_move)
+            if root.win_move is not None:
+                move = root.win_move
+            elif root.proven == -1:  # 상대 5목 자리가 둘 이상 (또는 막을 자리가 금수): 그래도 막을 수 있는 자리는 막는다
+                move = self.block_any(to_move)
+            else:
+                move = self.any_legal(to_move)
             return Result(move, sims, seconds, (root.proven + 1) / 2, 1.0, root.proven, {})
         visits = {m: int(n) for m, n in zip(root.moves, root.Nc)}
         if root.proven == 1:
             k = root.moves.index(root.win_move)
+        elif root.proven == -1:
+            # 확정 패배: 후보가 전부 dead 라 방문 수가 다 같아서, 온도 / margin 뽑기를 하면 아무 후보나 (귀퉁이 수 포함) 나온다.
+            # 대신 상대 승리 수순이 가장 긴 수 (최대한 버티는 수), 같으면 모델 사전 확률이 높은 수를 결정적으로 고른다
+            memo: dict[int, int] = {}
+            k = max(range(len(root.moves)),
+                    key=lambda j: (self.loss_length(root.children[j], memo) if root.children[j] is not None else 0,
+                                   root.P[j]))
         else:
             live = [k for k in range(len(root.moves)) if not root.dead[k] and root.Nc[k] > 0] or list(range(len(root.moves)))
             q = lambda k: root.W[k] / max(root.Nc[k], 1)
@@ -362,4 +398,46 @@ class Search:
 
     def any_legal(self, to_move: int) -> int:
         """확정 패배 등으로 후보가 없을 때: 모델 1순위 합법 수"""
-        return self.nn_batch([self.board], [to_move])[0][0][0]
+        moves = self.nn_batch([self.board], [to_move])[0][0]
+        if not moves:  # 둘 수 있는 칸이 없음 (흑이면 남은 빈칸이 전부 금수). engine.Game 은 이 판을 무승부로 끝낸다
+            raise ValueError("둘 수 있는 칸이 없습니다 (남은 빈칸이 전부 금수)")
+        return moves[0]
+
+    def block_any(self, to_move: int) -> int:
+        """상대 5목 자리 중 둘 수 있는 첫 칸 (흑이면 금수 제외). 없으면 모델 1순위 합법 수"""
+        b = self.board
+        for x, y in rules.win_points(b, -to_move):
+            p = y * N + x
+            if to_move == BLACK:
+                b[p] = BLACK
+                bad = rules.is_forbidden(b, x, y)
+                b[p] = 0
+                if bad:
+                    continue
+            return p
+        return self.any_legal(to_move)
+
+    @classmethod
+    def loss_length(cls, node: Node, memo: dict[int, int]) -> int:
+        """확정된 노드에서 게임이 끝날 때까지의 수 (반 수 단위, 확정 수순 기준). 미확정이면 0.
+        proven == 1 (둘 차례가 이김): 바로 5목 1, VCF 면 그 수순 길이, 트리에서 증명됐으면 1 + 이기는 수 뒤 노드.
+        proven == -1 (둘 차례가 짐): 가장 오래 버티는 자식 기준 1 + 그 자식 (자식이 없으면 2: 아무 수 뒤 상대 5목)"""
+        key = id(node)
+        if key in memo:
+            return memo[key]
+        memo[key] = 0  # 순환 방지 (트리라 없어야 하지만)
+        if node.proven == 1:
+            if node.refutation:
+                n = len(node.refutation)
+            elif node.win_move is not None and node.win_move in node.moves:
+                child = node.children[node.moves.index(node.win_move)]
+                n = 1 + cls.loss_length(child, memo) if child is not None and child.proven == -1 else 1
+            else:
+                n = 1
+        elif node.proven == -1:
+            lens = [cls.loss_length(c, memo) for c in node.children if c is not None and c.proven == 1]
+            n = 1 + max(lens) if lens else 2
+        else:
+            n = 0
+        memo[key] = n
+        return n
