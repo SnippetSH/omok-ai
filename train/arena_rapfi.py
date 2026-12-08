@@ -227,7 +227,7 @@ def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--model", default=None, help="AI 의 export 폴더 (기본: models/ 의 최신)")
     p.add_argument("--no-mcts", action="store_true", help="AI 가 탐색 없이 둔다 (규칙 엔진 + 모델 수)")
-    p.add_argument("--level", default="high", choices=list(AI.LEVELS), help="AI 난이도 (engine.AI.LEVELS: high_plus 상+ / high 상 / mid 중 / low 하 / lowest 최하 / mcts30 블라인드용)")
+    p.add_argument("--level", default="high", choices=list(AI.LEVELS), help="AI 난이도 (engine.AI.LEVELS: xhigh 최상 / high_plus 상+ / high 상 / mid 중 / low 하 / lowest 최하 / mcts30 블라인드용)")
     p.add_argument("--vct-depth", type=int, default=None, help="AI 의 VCT 깊이 (자유 위협 수, 0 = 끔. 기본: AI 기본값)")
     p.add_argument("--selfplay", action="store_true", help="Rapfi 가 양쪽을 다 둔다 (오프닝마다 한 판)")
     p.add_argument("--openings", type=int, default=50, help="오프닝 수 (판 수 = 오프닝 × 2, --selfplay 면 × 1)")
