@@ -1,6 +1,7 @@
 """학습한 모델과 대국하는 간단한 GUI (PySide6). 판 상태와 AI 의 수 선택은 engine.py, 탐색은 search.py.
 
 - "수읽기 (VCF)": 5목 완성 / 상대 사 막기 / 내 VCF / 상대 VCF 차단을 규칙 엔진으로 처리 (끄면 모델 수만)
+- "VCT 사용": 사 또는 삼급 위협을 이어 이기는 수순을 루트와 탐색 트리 안에서 찾음 (--vct-depth 깊이, 0 으로 띄우면 4)
 - "탐색 (MCTS)": 가치 헤드가 있는 모델(config v2)이면 PUCT 탐색으로 수를 고름
 - "제한 방식" 버튼: 탐색을 시간(0.2 ~ 5.0초)으로 끊을지, 횟수(100 ~ 4000회, 100 단위)로 끊을지 고름
 - "랜덤성(온도)": 0 = 항상 1순위. 탐색을 쓰면 방문 횟수에, 아니면 모델 확률에 적용
@@ -210,6 +211,11 @@ class MainWindow(QMainWindow):
         self.search_box = QCheckBox("수읽기 (VCF) 사용")
         self.search_box.setChecked(True)
         self.search_box.toggled.connect(lambda on: setattr(self.ai, "use_search", on))
+        # VCT: 켜면 --vct-depth 의 깊이 (0 으로 띄웠으면 4) 로 본다
+        self.vct_on_depth = self.ai.vct_depth or 4
+        self.vct_box = QCheckBox(f"VCT 사용 (깊이 {self.vct_on_depth})")
+        self.vct_box.setChecked(self.ai.vct_depth > 0)
+        self.vct_box.toggled.connect(lambda on: setattr(self.ai, "vct_depth", self.vct_on_depth if on else 0))
         self.mcts_box = QCheckBox("탐색 (MCTS) 사용")
         self.mcts_box.setChecked(self.ai.use_mcts)
         self.mcts_box.setEnabled(self.ai.search is not None)  # 가치 헤드가 없는 모델은 탐색 불가
@@ -249,6 +255,7 @@ class MainWindow(QMainWindow):
         side.addSpacing(8)
         side.addWidget(self.prob_box)
         side.addWidget(self.search_box)
+        side.addWidget(self.vct_box)
         side.addWidget(self.mcts_box)
         side.addWidget(self.limit_btn)
         side.addWidget(self.limit_label)
@@ -429,7 +436,8 @@ def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--model", default=None, help="export 폴더 (model_structure.json + model_weights.pt)")
     p.add_argument("--vct-depth", type=int, default=0,
-                   help="AI 의 VCT 깊이 (자유 위협 수, 0 = 끔). 켜면 루트에서 내 VCT / 상대 VCT 회피, 탐색 트리 안에서도 VCT 검사")
+                   help="AI 의 VCT 깊이 (자유 위협 수, 0 = 꺼진 채로 시작). 화면의 'VCT 사용' 으로 켜고 끈다 (0 으로 띄우면 켤 때 깊이 4). "
+                        "켜면 루트에서 내 VCT / 상대 VCT 회피, 탐색 트리 안에서도 VCT 검사")
     p.add_argument("--start", default="", help='시작 국면: 둔 순서대로 "x,y x,y ..." (흑부터)')
     p.add_argument("--log-dir", default=str(Path(__file__).parent.parent / "scratch" / "gui_games"),
                    help="기보 저장 폴더 (빈 문자열이면 저장 안 함)")
@@ -447,8 +455,6 @@ def main() -> None:
     ai = AI(model_dir)
     ai.vct_depth = args.vct_depth
     win = MainWindow(ai, start, Path(args.log_dir) if args.log_dir else None)
-    if args.vct_depth:
-        win.setWindowTitle(f"{win.windowTitle()} + VCT 깊이 {args.vct_depth}")
     win.show()
     sys.exit(app.exec())
 
