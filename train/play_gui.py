@@ -189,7 +189,7 @@ class MainWindow(QMainWindow):
         self.thinker: Thinker | None = None  # AI 가 생각 중이면 그 스레드
         self.shown_probs: list[float] | None = None
         self.thinking: dict[int, int] | None = None  # AI 가 탐색 중일 때 {수: 방문 횟수} (초록 점으로 표시)
-        self.setWindowTitle(f"오목 vs AI ({ai.name}, {ai.device.type})")
+        self.setWindowTitle(f"오목 vs AI ({ai.name}, {ai.backend})")
 
         self.view = BoardView(self)
         self.status = QLabel()

@@ -126,6 +126,9 @@ class Search:
         self.vcf_depth = 20  # VCF 를 공격 수 몇 개까지 볼지 (20 = 끝까지, 0 = 안 봄). 난이도를 낮출 때 줄인다 (engine.AI.LEVELS)
         self.vct_depth = 0   # 트리 안 VCT 의 자유 위협 수 (0 = 안 봄). engine.AI.vct_depth 를 따른다
         self.vct_calls = self.vct_hits = 0  # 마지막 run 의 트리 안 VCT 호출 / 찾은 횟수
+        # Core ML 백엔드 (coreml_backend.CoreMLModel, engine.AI 가 맥에서 넣음). 있으면 RustSearch.evaluate 가 이것으로 평가한다
+        self.coreml = None
+        self.coreml_fallbacks = 0  # Core ML 출력에 inf/nan 이 나와 torch 로 다시 계산한 묶음 수
 
     # ── 모델 / 규칙 ──
     @torch.inference_mode()
@@ -456,6 +459,7 @@ class Search:
 class RustSearch(Search):
     """Search 와 같은 탐색을 Rust (omok_rules.Mcts) 로 돌린다. 트리 / 규칙 / VCF / VCT / MCTS-Solver / 정책 마스킹은 Rust,
     여기서는 신경망 평가 (evaluate) 와 마지막 수 고르기 (Search.pick, 난수) 만 한다.
+    신경망 평가는 self.coreml 이 있으면 Core ML (맥의 Neural Engine, coreml_backend.py), 없으면 torch 모델.
     모델과의 약속: evaluate 가 판마다 "정책 logit 225 개 + 가치 (-1 ~ 1)" 를 둘 차례 기준으로 돌려주면 된다
     (모델 구조 / 입력 인코딩이 바뀌면 evaluate 만 고친다). 설정값은 Search 의 상수를 그대로 넘긴다"""
 
@@ -465,6 +469,14 @@ class RustSearch(Search):
         n, dev = len(sides), self.device
         if n == 0:
             return b""
+        if self.coreml is not None:
+            arr = self.coreml.evaluate(np.frombuffer(boards, dtype=np.int8).reshape(n, N * N), np.asarray(sides))
+            if np.isfinite(arr).all():
+                return arr.tobytes()
+            if not self.coreml_fallbacks:
+                print("경고: Core ML 출력에 inf/nan 이 있어 그 묶음을 torch 로 다시 계산했습니다 (이후에는 coreml_fallbacks 에만 셈)",
+                      flush=True)
+            self.coreml_fallbacks += 1
         side = torch.tensor(sides, dtype=torch.float32, device=dev).view(n, 1)
         cells = torch.from_numpy(np.frombuffer(boards, dtype=np.int8).copy()).to(dev)
         t = cells.view(n, N * N).float() * side  # +1 = 둘 차례

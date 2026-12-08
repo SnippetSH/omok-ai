@@ -4,7 +4,8 @@
 - 그중 신경망 평가 (RustSearch.evaluate: 인코딩 + forward + GPU→CPU 복사), Rust 트리 (규칙 / VCF / VCT 포함), 탐색 밖 (루트 VCF / VCT 등)
 - 평가 묶음 크기 분포, 저정밀 출력에 inf/nan 이 나와 fp32 로 다시 계산한 판 수
 
-정밀도 / 장치 / 트리 구현은 환경 변수로 고른다: OMOK_DTYPE (fp32 / fp16 / bf16), OMOK_DEVICE (cuda / mps / cpu), OMOK_SEARCH (rust / python)
+정밀도 / 장치 / 트리 구현은 환경 변수로 고른다: OMOK_DTYPE (fp32 / fp16 / bf16), OMOK_DEVICE (cuda / mps / cpu), OMOK_SEARCH (rust / python),
+OMOK_BACKEND (auto / coreml / torch. 맥의 기본은 Core ML, coreml_backend.py)
 사용 (train 폴더에서)
     uv run python bench_search.py --model <가중치 폴더> --games <대국 기보 jsonl> --vct-depth 4
     OMOK_DTYPE=fp32 uv run python bench_search.py ...       # (PowerShell: $env:OMOK_DTYPE = "fp32")
@@ -93,7 +94,7 @@ def main() -> None:
         rows.append({"moves": mv, "move": m, "sec": dt, "sims": r.sims if r else 0, "search_sec": r.seconds if r else 0.0,
                      "eval_sec": ev_time[0] - e0, "rust_sec": tm.get("select", 0.0) + tm.get("feed", 0.0) if r else 0.0,
                      "winrate": r.winrate if r else None, "reason": ai.last_reason})
-    print(f"모델 {ai.name}, {ai.device.type} {ai.dtype}, {type(s).__name__}, 난이도 {a.level}, VCT 깊이 {a.vct_depth}, "
+    print(f"모델 {ai.name}, {ai.backend}, {type(s).__name__}, 난이도 {a.level}, VCT 깊이 {a.vct_depth}, "
           f"탐색 {a.sims}회")
     for title, rs in [("전체", rows), (f"탐색 {a.sims}회를 다 쓴 국면", [r for r in rows if r["sims"] >= a.sims])]:
         if not rs:
@@ -110,7 +111,8 @@ def main() -> None:
     if nb:
         print(f"평가 묶음 {nb / len(rows):.0f}회/수, 평균 크기 {sum(k * v for k, v in batches.items()) / nb:.2f}, "
               f"한 번에 {ev_time[0] / nb * 1000:.2f} ms")
-    print(f"fp32 로 다시 계산한 판 (inf/nan): {getattr(ai.model, 'nonfinite_rows', 0)}")
+    print(f"fp32 로 다시 계산한 판 (inf/nan): {getattr(ai.model, 'nonfinite_rows', 0)}"
+          + (f", Core ML 출력을 torch 로 다시 계산한 묶음: {s.coreml_fallbacks}" if getattr(s, "coreml", None) else ""))
     if a.out:
         Path(a.out).write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n", encoding="utf-8")
 

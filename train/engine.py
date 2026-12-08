@@ -21,6 +21,7 @@ from pathlib import Path
 import omok_rules as rules
 import torch
 
+import coreml_backend
 from model import dtype_name, pick_device, pick_dtype, predict, set_precision
 from model_resnet import load_exported  # 구조 파일의 arch 에 따라 OmokCNN / OmokResNet 을 만든다
 from search import Result, RustSearch, Search, near_cells
@@ -171,8 +172,19 @@ class AI:
         # 탐색 구현: 기본은 Rust 트리 (search.RustSearch). 환경 변수 OMOK_SEARCH=python 이면 예전 Python 트리 (비교용)
         impl = Search if os.environ.get("OMOK_SEARCH", "rust") == "python" else RustSearch
         self.search = impl(self.model, self.device) if self.model.value_head is not None else None
+        # 탐색의 신경망 평가: 맥에서는 Core ML (Neural Engine) 이 기본 (OMOK_BACKEND, coreml_backend.py). 그 밖의 평가는 torch
+        self.backend = f"{self.device.type} {self.dtype}"
+        if self.search is not None and coreml_backend.wanted():
+            if not isinstance(self.search, RustSearch):
+                if os.environ.get("OMOK_BACKEND", "auto").lower() == "coreml":
+                    raise ValueError("Core ML 평가는 Rust 트리 (OMOK_SEARCH=rust) 에서만 씁니다")
+            else:
+                self.search.coreml = coreml_backend.CoreMLModel(self.model, model_dir)
+                self.backend = f"coreml {self.search.coreml.units} fp16"
         self.use_mcts = self.search is not None  # PUCT 탐색으로 수 고르기 (가치 헤드가 있는 모델만)
-        self.think_time = 1.0      # 탐색 시간 (초)
+        # 탐색 시간 (초). Core ML (맥 Neural Engine) 로 서빙할 때 1초로 정했다: 15 x 192 + high_plus (VCT 4) 에서 약 2,800회
+        # (1,600회에 0.6초, MPS fp16 이면 2.7초. docs/mac_mps_experiment.md)
+        self.think_time = 1.0
         self.max_sims = 1_000_000  # 탐색 횟수 상한 (arena 에서 시간 대신 횟수로 맞출 때)
         self.last_result: Result | None = None  # 마지막 탐색 결과 (탐색을 안 쓴 수면 None)
         self.on_progress = None    # 탐색 중 progress_every 초마다 {수: 방문 횟수} 를 받을 함수 (GUI 가 생각 중인 곳을 그릴 때 씀)

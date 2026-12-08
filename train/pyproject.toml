@@ -4,6 +4,8 @@ version = "0.1.0"
 description = "Omok policy CNN training (PyTorch)"
 requires-python = ">=3.11"
 dependencies = [
+    # 맥에서 탐색 평가를 Neural Engine 으로 (coreml_backend.py). Windows / Linux 에는 깔지 않는다
+    "coremltools>=9.0; sys_platform == 'darwin'",
     "numpy>=2.0",
     "omok-rules",
     "pyside6-essentials>=6.12.1",

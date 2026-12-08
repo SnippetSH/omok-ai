@@ -261,8 +261,8 @@ def main() -> None:
            "rapfi_threads": args.rapfi_threads, "rapfi_nodes": args.rapfi_nodes, "rapfi_depth": args.rapfi_depth}
 
     ai = AI(model_dir)
-    # 기록용 (worker 들도 같은 환경 변수 OMOK_DTYPE / OMOK_SEARCH 로 같은 설정을 쓴다)
-    cfg["dtype"], cfg["search"] = ai.dtype, type(ai.search).__name__ if ai.search else None
+    # 기록용 (worker 들도 같은 환경 변수 OMOK_DTYPE / OMOK_SEARCH / OMOK_BACKEND 로 같은 설정을 쓴다)
+    cfg["dtype"], cfg["search"], cfg["backend"] = ai.dtype, type(ai.search).__name__ if ai.search else None, ai.backend
     ai.use_mcts = ai.use_mcts and not args.no_mcts
     level = AI.LEVELS[args.level]  # 화면에 찍을 때는 난이도가 덮어쓰는 값을 반영한다 (실제 적용은 init_worker)
     ai.use_mcts = ai.use_mcts and level.get("use_mcts", True)
@@ -281,7 +281,7 @@ def main() -> None:
         args.openings, args.opening_plies, args.minutes = len(fixed), len(fixed[0]), None
     print(("AI    = (없음: Rapfi 가 양쪽을 다 둠)\n" if args.selfplay else
            f"AI    = {ai.name} (난이도 {args.level}, {'탐색 ' + limit if ai.use_mcts else '탐색 없음'}, "
-           f"VCT 깊이 {ai.vct_depth if args.vct_depth is None else args.vct_depth}, {ai.device.type} {ai.dtype}, "
+           f"VCT 깊이 {ai.vct_depth if args.vct_depth is None else args.vct_depth}, {ai.backend}, "
            f"{cfg['search']})\n")
           + f"Rapfi = {exe.name} ({', '.join(limits)}, 스레드 {args.rapfi_threads})\n"
           + (f"{args.minutes:g}분 동안" if args.minutes else f"오프닝 {args.openings}개")
