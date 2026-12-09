@@ -38,6 +38,7 @@ from pathlib import Path
 
 from arena import make_opening
 from engine import AI, BLACK, EMPTY, WHITE, Game, N, latest_export
+from opening_book import OpeningBook
 
 HERE = Path(__file__).parent
 RAPFI_DIR = HERE.parent / "scratch" / "rapfi-engine"
@@ -156,6 +157,9 @@ def init_worker(cfg: dict, ai: AI | None = None) -> None:
         _ai.set_level(cfg["level"])  # 위 설정 뒤에 적용 → 난이도에 적힌 항목이 우선 (예: mid 의 탐색 횟수)
         if cfg.get("vct_depth") is not None:
             _ai.vct_depth = cfg["vct_depth"]
+        if cfg.get("book"):
+            _ai.book = OpeningBook.load(*cfg["book"])
+            _ai.book_sides = {"black": (BLACK,), "white": (WHITE,), "both": (BLACK, WHITE)}[cfg["book_sides"]]
     start_rapfi()
 
 
@@ -204,6 +208,7 @@ def run_game(task: tuple[int, list[int], bool]) -> dict:
     _rapfi.new_game()
     spent = {"ai": [0, 0.0], "rapfi": [0, 0.0]}
     sims, odd = [], 0  # 탐색을 쓴 수의 탐색 횟수, Rapfi(흑) 수 중 우리 규칙으로는 금수인 것
+    book = []  # AI 가 오프닝 북으로 둔 수의 번호 (0부터)
     t0 = time.time()
     while g.winner is None:
         who = "ai" if _ai is not None and (g.to_move == BLACK) == ai_black else "rapfi"
@@ -215,11 +220,13 @@ def run_game(task: tuple[int, list[int], bool]) -> dict:
             raise RuntimeError(f"{who} 가 이미 돌이 있는 칸에 둠: {m % N},{m // N}")
         if who == "ai" and _ai.last_result is not None:
             sims.append(_ai.last_result.sims)
+        if who == "ai" and _ai.last_reason.startswith("오프닝 북"):
+            book.append(len(g.moves))
         if who == "rapfi" and g.to_move == BLACK and g.is_forbidden(m):
             odd += 1
         g.play(m)
     return {"k": k, "ai_black": ai_black, "winner": g.winner, "moves": g.moves, "opening_plies": len(opening),
-            "spent": spent, "sims": sims, "odd": odd, "t0": t0, "t1": time.time()}
+            "spent": spent, "sims": sims, "odd": odd, "book": book, "t0": t0, "t1": time.time()}
 
 
 def main() -> None:
@@ -229,6 +236,10 @@ def main() -> None:
     p.add_argument("--no-mcts", action="store_true", help="AI 가 탐색 없이 둔다 (규칙 엔진 + 모델 수)")
     p.add_argument("--level", default="high", choices=list(AI.LEVELS), help="AI 난이도 (engine.AI.LEVELS: xhigh 최상 / high_plus 상+ / high 상 / mid 중 / low 하 / lowest 최하 / mcts30 블라인드용)")
     p.add_argument("--vct-depth", type=int, default=None, help="AI 의 VCT 깊이 (자유 위협 수, 0 = 끔. 기본: AI 기본값)")
+    p.add_argument("--ai-color", default="both", choices=["both", "black", "white"],
+                   help="AI 가 둘 색 (both = 오프닝마다 흑 / 백 두 판, black / white = 그 색으로 한 판씩)")
+    p.add_argument("--book", nargs="*", default=None, help="AI 가 쓸 오프닝 북 (make_opening_book.py 의 json, 흑 북 / 백 북 여러 개 가능)")
+    p.add_argument("--book-sides", default="both", choices=["black", "white", "both"], help="북을 쓸 쪽 (AI 가 이 색일 때만)")
     p.add_argument("--selfplay", action="store_true", help="Rapfi 가 양쪽을 다 둔다 (오프닝마다 한 판)")
     p.add_argument("--openings", type=int, default=50, help="오프닝 수 (판 수 = 오프닝 × 2, --selfplay 면 × 1)")
     p.add_argument("--opening-plies", type=int, default=4, help="오프닝으로 미리 두는 수")
@@ -255,7 +266,7 @@ def main() -> None:
     if not exe.exists():
         sys.exit(f"Rapfi 실행 파일이 없습니다: {exe}")
     cfg = {"model": str(model_dir), "selfplay": args.selfplay, "level": args.level, "time": args.time, "sims": args.sims,
-           "vct_depth": args.vct_depth,
+           "vct_depth": args.vct_depth, "book": args.book, "book_sides": args.book_sides,
            "rapfi": str(exe.resolve()),
            "rapfi_ms": round((args.rapfi_time or args.time) * 1000), "strength": args.strength,
            "rapfi_threads": args.rapfi_threads, "rapfi_nodes": args.rapfi_nodes, "rapfi_depth": args.rapfi_depth}
@@ -279,27 +290,29 @@ def main() -> None:
                 seen.setdefault(r["k"], r["moves"][:r["opening_plies"]])
         fixed = [seen[k] for k in sorted(seen)]
         args.openings, args.opening_plies, args.minutes = len(fixed), len(fixed[0]), None
+    per_opening = 1 if args.selfplay or args.ai_color != "both" else 2
     print(("AI    = (없음: Rapfi 가 양쪽을 다 둠)\n" if args.selfplay else
            f"AI    = {ai.name} (난이도 {args.level}, {'탐색 ' + limit if ai.use_mcts else '탐색 없음'}, "
            f"VCT 깊이 {ai.vct_depth if args.vct_depth is None else args.vct_depth}, {ai.backend}, "
            f"{cfg['search']})\n")
           + f"Rapfi = {exe.name} ({', '.join(limits)}, 스레드 {args.rapfi_threads})\n"
           + (f"{args.minutes:g}분 동안" if args.minutes else f"오프닝 {args.openings}개")
-          + f" × {1 if args.selfplay else 2}판, 오프닝 {args.opening_plies}수, 동시에 {args.workers}판")
+          + f" × {per_opening}판{'' if args.selfplay or args.ai_color == 'both' else ' (AI ' + ('흑' if args.ai_color == 'black' else '백') + '만)'}, 오프닝 {args.opening_plies}수, 동시에 {args.workers}판")
     if args.workers > 1 and args.sims is None and ai.use_mcts and not args.selfplay:
         print("주의: 여러 판을 동시에 두면서 시간으로 제한하면 AI 가 GPU 를 나눠 써서 약해집니다 (--sims 권장)")
 
     rng = random.Random(args.seed)
     deadline = time.time() + args.minutes * 60 if args.minutes else None
-    total = None if args.minutes else args.openings * (1 if args.selfplay else 2)
+    total = None if args.minutes else args.openings * per_opening
 
     def make_tasks():
         k = 0
         while time.time() < deadline if deadline else k < args.openings:
             # 오프닝은 Rapfi 끼리 둘 때도 모델 확률로 뽑는다
             opening = fixed[k] if fixed is not None else make_opening(ai, args.opening_plies, rng)
-            yield k, opening, True
-            if not args.selfplay:
+            if args.selfplay or args.ai_color != "white":
+                yield k, opening, True
+            if not args.selfplay and args.ai_color != "black":
                 yield k, opening, False
             k += 1
 
@@ -358,7 +371,8 @@ def main() -> None:
             sides = "Rapfi 끼리" if args.selfplay else "AI흑 Rapfi백" if ai_black else "Rapfi흑 AI백"
             tally = (f"흑 {wins[BLACK]} : 백 {wins[WHITE]} (무 {wins[0]})" if args.selfplay else
                      f"AI {score['AI']} : Rapfi {score['Rapfi']} (무 {score['무']})")
-            print(f"{done:3}{f'/{total}' if total else ''} 오프닝 {r['k'] + 1:2} {sides}: {result} ({len(r['moves'])}수)   "
+            booked = f", 북 {len(r['book'])}수 ~{r['book'][-1] + 1}수째" if r.get("book") else ""
+            print(f"{done:3}{f'/{total}' if total else ''} 오프닝 {r['k'] + 1:2} {sides}: {result} ({len(r['moves'])}수{booked})   "
                   f"누적 {tally}", flush=True)
 
     if pool:

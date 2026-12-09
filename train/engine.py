@@ -24,6 +24,7 @@ import torch
 import coreml_backend
 from model import dtype_name, pick_device, pick_dtype, predict, set_precision
 from model_resnet import load_exported  # 구조 파일의 arch 에 따라 OmokCNN / OmokResNet 을 만든다
+from opening_book import OpeningBook
 from search import Result, RustSearch, Search, near_cells
 
 N = 15
@@ -204,6 +205,10 @@ class AI:
         self.margin = 0.0          # 탐색 결과에서 최선과 승률 차이가 이 안인 수 중 하나를 고르게 뽑기 (0 = 끔)
         self.rng = random.Random()
         self.last_reason = ""
+        # 오프닝 북 (opening_book.OpeningBook, make_opening_book.py 로 만듦). 있으면 북에 있는 판에서는 탐색 없이 북의 수를 둔다.
+        # 난이도와 무관하게 켜지므로, 약한 단계에서는 넣지 않는다. book_sides: 북을 쓸 쪽 (흑 / 백)
+        self.book: OpeningBook | None = None
+        self.book_sides = (BLACK, WHITE)
 
     def set_level(self, level: str) -> None:
         """난이도 적용 (LEVELS). 새로 만든 AI 에 한 번 적용한다 — 적힌 항목만 덮어쓴다"""
@@ -330,6 +335,15 @@ class AI:
             self.last_reason = "첫 수: 중앙"
             return 7 * N + 7
         ranked, p = self.legal_by_model(game)
+        if self.book is not None and game.to_move in self.book_sides:
+            e = self.book.lookup(game.moves)
+            choices = [m for m in (e["choices"] if e is not None else []) if m in ranked]
+            if choices:
+                e["move"] = self.rng.choice(choices) if len(choices) > 1 else choices[0]
+                shift = f", 판을 ({e['shift'][0]:+}, {e['shift'][1]:+}) 옮겨 찾음" if e["shift"] != (0, 0) else ""
+                alt = f", 북의 수 {len(choices)}개 중 무작위" if len(choices) > 1 else ""
+                self.last_reason = f"오프닝 북 (Rapfi 평가 {e['eval']}, 둘 차례 기준{shift}{alt})"
+                return e["move"]
         mcts = self.use_mcts and self.search is not None
         if not self.use_search and not mcts:
             i, why = self.sample(ranked, p)

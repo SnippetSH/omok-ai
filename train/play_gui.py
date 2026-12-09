@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QHBoxLayou
                                QPushButton, QRadioButton, QSlider, QVBoxLayout, QWidget)
 
 from engine import AI, BLACK, EMPTY, WHITE, Game, N, latest_export
+from opening_book import OpeningBook
 
 
 class Thinker(QThread):
@@ -216,6 +217,12 @@ class MainWindow(QMainWindow):
         self.vct_box = QCheckBox(f"VCT 사용 (깊이 {self.vct_on_depth})")
         self.vct_box.setChecked(self.ai.vct_depth > 0)
         self.vct_box.toggled.connect(lambda on: setattr(self.ai, "vct_depth", self.vct_on_depth if on else 0))
+        # 오프닝 북: --book 으로 띄웠을 때만 켤 수 있다 (켜면 북에 있는 판에서는 탐색 없이 북의 수)
+        self.book = self.ai.book
+        self.book_box = QCheckBox(f"오프닝 북 사용 ({len(self.book):,}국면)" if self.book else "오프닝 북 (--book 으로 띄우면 사용)")
+        self.book_box.setChecked(self.book is not None)
+        self.book_box.setEnabled(self.book is not None)
+        self.book_box.toggled.connect(lambda on: setattr(self.ai, "book", self.book if on else None))
         self.mcts_box = QCheckBox("탐색 (MCTS) 사용")
         self.mcts_box.setChecked(self.ai.use_mcts)
         self.mcts_box.setEnabled(self.ai.search is not None)  # 가치 헤드가 없는 모델은 탐색 불가
@@ -256,6 +263,7 @@ class MainWindow(QMainWindow):
         side.addWidget(self.prob_box)
         side.addWidget(self.search_box)
         side.addWidget(self.vct_box)
+        side.addWidget(self.book_box)
         side.addWidget(self.mcts_box)
         side.addWidget(self.limit_btn)
         side.addWidget(self.limit_label)
@@ -336,7 +344,7 @@ class MainWindow(QMainWindow):
                   f"{name[g.winner]} 승 ({'사람' if g.winner == self.human else 'AI'})")
         rec = {
             "saved_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-            "model": self.ai.name, "vct_depth": self.ai.vct_depth, "temperature": self.ai.temperature,
+            "model": self.ai.name, "vct_depth": self.ai.vct_depth, "book": self.ai.book is not None, "temperature": self.ai.temperature,
             "limit": (f"{self.ai.max_sims}회" if self.limit_btn.isChecked() else f"{self.ai.think_time}초"),
             "use_search": self.ai.use_search, "use_mcts": self.ai.use_mcts,
             "human": name[self.human], "start_moves": [xy(m) for m in self.start_moves],
@@ -438,6 +446,7 @@ def main() -> None:
     p.add_argument("--vct-depth", type=int, default=0,
                    help="AI 의 VCT 깊이 (자유 위협 수, 0 = 꺼진 채로 시작). 화면의 'VCT 사용' 으로 켜고 끈다 (0 으로 띄우면 켤 때 깊이 4). "
                         "켜면 루트에서 내 VCT / 상대 VCT 회피, 탐색 트리 안에서도 VCT 검사")
+    p.add_argument("--book", nargs="*", default=None, help="오프닝 북 (make_opening_book.py 의 json, 흑 북 / 백 북 여러 개 가능)")
     p.add_argument("--start", default="", help='시작 국면: 둔 순서대로 "x,y x,y ..." (흑부터)')
     p.add_argument("--log-dir", default=str(Path(__file__).parent.parent / "scratch" / "gui_games"),
                    help="기보 저장 폴더 (빈 문자열이면 저장 안 함)")
@@ -454,6 +463,8 @@ def main() -> None:
     app = QApplication(sys.argv)
     ai = AI(model_dir)
     ai.vct_depth = args.vct_depth
+    if args.book:
+        ai.book = OpeningBook.load(*args.book)
     win = MainWindow(ai, start, Path(args.log_dir) if args.log_dir else None)
     win.show()
     sys.exit(app.exec())
