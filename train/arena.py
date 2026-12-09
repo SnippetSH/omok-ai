@@ -73,9 +73,23 @@ def make_ais(args: argparse.Namespace) -> tuple[AI, AI]:
 _ais: tuple[AI, AI] | None = None  # 작업 프로세스 (또는 --workers 1 이면 이 프로세스) 의 A, B
 
 
-def init_worker(args: argparse.Namespace) -> None:
+def init_worker(args: argparse.Namespace, servers: tuple | None = None) -> None:
+    """servers: 공유 추론 서버 (remote_eval) 를 쓸 때 ((A 요청 큐, A 응답 큐 목록), (B 요청 큐, B 응답 큐 목록), 남은 번호 큐)"""
     global _ais
+    if servers is None:
+        _ais = make_ais(args)
+        return
+    import os
+
+    import remote_eval
+    import torch
+    os.environ["OMOK_DEVICE"] = "cpu"  # 이 워커는 CUDA 를 쓰지 않는다 (평가는 서버가)
+    torch.set_num_threads(1)
     _ais = make_ais(args)
+    (req_a, resp_a), (req_b, resp_b), slots = servers
+    cid = slots.get()
+    remote_eval.attach(_ais[0], (cid, req_a, resp_a[cid]))
+    remote_eval.attach(_ais[1], (cid, req_b, resp_b[cid]))
 
 
 def play_opening(task: tuple[int, list[int]]) -> tuple[int, list[tuple[bool, int, list[int], dict]], dict]:
@@ -115,6 +129,9 @@ def main() -> None:
     p.add_argument("--openings-from", default=None,
                    help="오프닝 jsonl (make_balanced_openings.py / arena_rapfi.py 출력). 주면 --openings / --opening-plies 대신 이것")
     p.add_argument("--out", default=None, help="기보를 남길 jsonl 파일 (기본: scratch/arena/날짜_시각.jsonl)")
+    p.add_argument("--eval-server", choices=("auto", "on", "off"), default="auto",
+                   help="--workers 2 이상일 때 워커들의 신경망 평가를 모델마다 GPU 프로세스 하나에 모아 묶어서 계산 "
+                        "(remote_eval.py). auto = CUDA 가 있으면 켬")
     args = p.parse_args()
 
     dir_a = Path(args.model) if args.model else latest_export(Path(__file__).parent / "models")
@@ -174,9 +191,23 @@ def main() -> None:
     if args.workers > 1:
         if args.sims is None:
             print("주의: 여러 판을 동시에 두면서 시간으로 제한하면 장치를 나눠 써서 약해집니다 (--sims 권장)")
-        with mp.get_context("spawn").Pool(args.workers, initializer=init_worker, initargs=(args,)) as pool:
+        ctx = mp.get_context("spawn")
+        servers, server_args = [], None
+        if args.eval_server == "on" or (args.eval_server == "auto" and sys.platform != "darwin" and a.device.type == "cuda"):
+            import remote_eval
+            servers = [remote_eval.EvalServer(m, clients=args.workers, ctx=ctx) for m in (args.model, args.model_b)]
+            slots = ctx.Queue()
+            for i in range(args.workers):
+                slots.put(i)
+            server_args = ((servers[0].req_q, servers[0].resp_qs), (servers[1].req_q, servers[1].resp_qs), slots)
+            print("공유 추론 서버 사용 (모델마다 하나)", flush=True)
+        with ctx.Pool(args.workers, initializer=init_worker, initargs=(args, server_args)) as pool:
             for k, games, spent in pool.imap_unordered(play_opening, openings):
                 record(k, games, spent)
+        for name, s in zip("AB", (srv.close() for srv in servers)):
+            if s.get("batches"):
+                print(f"공유 추론 서버 {name}: 묶음 {s['batches']:,}번, 평균 {s['boards'] / s['batches']:.1f}판, "
+                      f"GPU 계산 시간 비율 {s['busy'] / max(s['seconds'], 1e-9) * 100:.0f}%", flush=True)
     else:
         global _ais
         _ais = (a, b)

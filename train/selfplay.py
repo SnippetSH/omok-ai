@@ -37,6 +37,7 @@ import time
 import traceback
 from pathlib import Path
 
+import remote_eval
 from arena import make_opening
 from arena_rapfi import RAPFI_DIR, RAPFI_EXE, Rapfi
 from engine import AI, BLACK, EMPTY, Game, N
@@ -48,11 +49,22 @@ _rng = random.Random()
 WHY = (("5목 완성", "win"), ("상대 사 막기", "block"), ("VCF 공격", "vcf"), ("VCT 공격", "vct"))
 
 
-def init_worker(cfg: dict, seed: int) -> None:
+def init_worker(cfg: dict, seed: int, server: tuple | None = None) -> None:
+    """server: 공유 추론 서버 (remote_eval) 를 쓸 때 (요청 큐, 응답 큐 목록, 남은 클라이언트 번호 큐)"""
     global _ai, _cfg, _rng
     _cfg = cfg
     _rng = random.Random(seed + (mp.current_process()._identity or (0,))[0] * 7919)
+    if server is not None:
+        import os
+
+        import torch
+        os.environ["OMOK_DEVICE"] = "cpu"  # 이 워커는 CUDA 를 쓰지 않는다 (평가는 서버가)
+        torch.set_num_threads(1)
     _ai = AI(Path(cfg["model"]))
+    if server is not None:
+        req_q, resp_qs, slots = server
+        cid = slots.get()
+        remote_eval.attach(_ai, (cid, req_q, resp_qs[cid]))
     _ai.rng = _rng
     _ai.think_time = 600.0
     _ai.vct_depth = cfg["vct_depth"]
@@ -163,6 +175,29 @@ def balanced_opening(ai: AI, plies: int, rng: random.Random, band: tuple[float, 
     return best
 
 
+def torch_cuda() -> bool:
+    import torch
+    return torch.cuda.is_available()
+
+
+def make_opener(model: str, server: "remote_eval.EvalServer | None") -> AI:
+    """오프닝 뽑기용 AI. 서버가 있으면 마지막 클라이언트 번호로 서버에 평가를 맡긴다 (이 프로세스는 CUDA 를 안 씀)"""
+    if server is None:
+        return AI(Path(model))
+    import os
+    old = os.environ.get("OMOK_DEVICE")
+    os.environ["OMOK_DEVICE"] = "cpu"
+    try:
+        ai = AI(Path(model))
+    finally:
+        if old is None:
+            os.environ.pop("OMOK_DEVICE", None)
+        else:
+            os.environ["OMOK_DEVICE"] = old
+    remote_eval.attach(ai, server.client(len(server.resp_qs) - 1))
+    return ai
+
+
 def plies_range(text: str) -> tuple[int, int]:
     lo, _, hi = text.partition("-")
     return int(lo), int(hi or lo)
@@ -189,6 +224,8 @@ def main() -> None:
     p.add_argument("--temp-plies", type=int, default=8)
     p.add_argument("--relabel", default=None, help="이 기보(jsonl)의 국면을 다시 탐색한다 (새로 두지 않음, --full-prob 확률로 국면을 고름)")
     p.add_argument("--seed", type=int, default=None)
+    p.add_argument("--eval-server", choices=("auto", "on", "off"), default="auto",
+                   help="워커들의 신경망 평가를 GPU 프로세스 하나에 모아 묶어서 계산 (remote_eval.py). auto = CUDA 가 있으면 켬")
     args = p.parse_args()
 
     seed = args.seed if args.seed is not None else int(time.time())
@@ -207,8 +244,17 @@ def main() -> None:
     p_rapfi = args.rapfi_ratio / (2 - args.rapfi_ratio)
     band = tuple(float(v) for v in args.opening_band.split("-"))
 
+    use_server = args.eval_server == "on" or (args.eval_server == "auto" and sys.platform != "darwin" and torch_cuda())
+    server = remote_eval.EvalServer(args.model, clients=args.workers + 1) if use_server else None
+    server_args = None
+    if server is not None:
+        slots = mp.Queue()
+        for i in range(args.workers):
+            slots.put(i)
+        server_args = (server.req_q, server.resp_qs, slots)
+
     def new_tasks():
-        opener = AI(Path(args.model))  # 오프닝을 뽑을 때만 쓴다 (탐색 없음)
+        opener = make_opener(args.model, server)  # 오프닝을 뽑을 때만 쓴다 (탐색 없음)
         k = n = 0
         while time.time() < deadline if deadline else n < args.games:
             opening = balanced_opening(opener, rng.randint(lo, hi), rng, band)
@@ -234,14 +280,16 @@ def main() -> None:
           f"(많이 탐색할 확률 {args.full_prob:g}), VCT 깊이 {args.vct_depth}"
           + (f", 재라벨링 {args.relabel}" if args.relabel else
              f", Rapfi 대국 비율 {args.rapfi_ratio:g} (노드 {args.rapfi_nodes:,}), 오프닝 {args.opening_plies}수, "
-             + (f"{args.minutes:g}분 동안" if args.minutes else f"{args.games}판")), flush=True)
+             + (f"{args.minutes:g}분 동안" if args.minutes else f"{args.games}판"))
+          + (", 공유 추론 서버" if server is not None else ""), flush=True)
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     count = {"self": 0, "rapfi": 0, "relabel": 0}
     wins = {"self": [0, 0, 0], "rapfi": [0, 0, 0]}  # self: 흑 / 백 / 무, rapfi: AI / Rapfi / 무
     positions = searched = failed = 0
     first, last = float("inf"), 0.0
-    with mp.Pool(args.workers, initializer=init_worker, initargs=(cfg, seed)) as pool, out.open("w", encoding="utf-8") as f:
+    with mp.Pool(args.workers, initializer=init_worker, initargs=(cfg, seed, server_args)) as pool, \
+            out.open("w", encoding="utf-8") as f:
         f.write(json.dumps({"config": cfg}, ensure_ascii=False) + "\n")
         for r in dispatch(pool, relabel_tasks() if args.relabel else new_tasks(), args.workers):
             if "error" in r:
@@ -267,6 +315,11 @@ def main() -> None:
                 print(f"{n}판, 국면 {positions:,} (분당 {positions / mins:,.0f}), 자가 흑 {wins['self'][0]} : 백 {wins['self'][1]} "
                       f"(무 {wins['self'][2]}), Rapfi 대국 AI {wins['rapfi'][0]} : Rapfi {wins['rapfi'][1]} (무 {wins['rapfi'][2]})",
                       flush=True)
+    if server is not None:
+        s = server.close()
+        if s.get("batches"):
+            print(f"공유 추론 서버 ({s['device']} {s['dtype']}): 묶음 {s['batches']:,}번, 평균 {s['boards'] / s['batches']:.1f}판, "
+                  f"GPU 계산 시간 비율 {s['busy'] / max(s['seconds'], 1e-9) * 100:.0f}%", flush=True)
     n = sum(count.values())
     if not n:
         sys.exit("끝난 판이 없습니다")

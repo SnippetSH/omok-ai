@@ -43,6 +43,13 @@ HERE = Path(__file__).parent
 RAPFI_DIR = HERE.parent / "scratch" / "rapfi-engine"
 RAPFI_EXE = {"win32": "pbrain-rapfi-windows-avx2.exe", "darwin": "pbrain-rapfi-macos-apple-silicon",
              "linux": "pbrain-rapfi-linux-clang-avx2"}
+# 리눅스에서 CPU 가 AVX-512 를 지원하고 그 빌드가 있으면 그것을 쓴다 (예: AWS c8a / g6 의 AMD Zen 4·5. avx2 보다 빠르다)
+if sys.platform == "linux" and (RAPFI_DIR / "pbrain-rapfi-linux-clang-avx512").exists():
+    try:
+        if " avx512f " in Path("/proc/cpuinfo").read_text().replace("\n", " "):
+            RAPFI_EXE["linux"] = "pbrain-rapfi-linux-clang-avx512"
+    except OSError:
+        pass
 MOVE_RE = re.compile(r"^(\d+),(\d+)$")
 
 
