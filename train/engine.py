@@ -336,7 +336,7 @@ class AI:
             return 7 * N + 7
         ranked, p = self.legal_by_model(game)
         if self.book is not None and game.to_move in self.book_sides:
-            e = self.book.lookup(game.moves)
+            e = self.book.lookup(game.moves, self.rng)  # 대칭인 판은 같은 판이 되는 방향 중 무작위
             choices = [m for m in (e["choices"] if e is not None else []) if m in ranked]
             if choices:
                 e["move"] = self.rng.choice(choices) if len(choices) > 1 else choices[0]
