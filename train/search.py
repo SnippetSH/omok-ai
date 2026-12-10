@@ -106,6 +106,7 @@ class Search:
     VCF_SHALLOW_DEPTH = 4  # VCF 를 먼저 얕게 찾아 보는 깊이 (engine.AI.find_vcf 와 같은 이유)
     VISIT_FLOOR = 0.2      # 온도 > 0 일 때: 최다 방문 수의 이 비율 이상 방문한 수만 뽑기 후보
     MARGIN_VISITS = 0.05   # margin > 0 일 때: 최다 방문 수의 이 비율 이상 방문한 수만 뽑기 후보 (승률을 믿을 만큼은 본 수)
+    LOSS_BLOCK_SLACK = 2   # 확정 패배 때: 최장 수순보다 이 수 (반 수 단위) 이내로 짧아도 상대 열린 삼을 막는 수를 먼저 고름
     # 모델을 한 번 부를 때 묶어서 평가할 잎의 수. 크게 잡을수록 초당 탐색 횟수는 늘지만 (1 → 8 에서 2.2~2.5배,
     # 8 → 32 는 +10~25% 뿐), 한 묶음 안의 내려가기는 서로의 결과를 모르고 가므로 탐색 한 번의 질은 떨어진다.
     # 같은 시간 대국 (0.5초/수, 20판씩): 8 vs 1 = 12:8, 32 vs 1 = 13:6 (1무), 32 vs 8 = 8:12
@@ -385,9 +386,14 @@ class Search:
             k = moves.index(win_move)
         elif proven == -1:
             # 확정 패배: 후보가 전부 dead 라 방문 수가 다 같아서, 온도 / margin 뽑기를 하면 아무 후보나 (귀퉁이 수 포함) 나온다.
-            # 대신 상대 승리 수순이 가장 긴 수 (최대한 버티는 수), 같으면 모델 사전 확률이 높은 수를 결정적으로 고른다
+            # 대신 상대 승리 수순이 가장 긴 수 (최대한 버티는 수), 같으면 모델 사전 확률이 높은 수를 결정적으로 고른다.
+            # 단 사람 상대로는 먼 VCF 보다 눈에 보이는 열린 삼이 실제로 무섭다: 최장 수순보다 LOSS_BLOCK_SLACK 수 이내로
+            # 짧은 수 중에 상대의 열린 삼 (두면 열린 사 / 사사가 되는 자리) 을 더 많이 없애는 수가 있으면 그 수를 먼저 고른다
             lens = loss_lengths()
-            k = max(range(len(moves)), key=lambda j: (lens[j], P[j]))
+            best = max(lens)
+            near = [j for j in range(len(moves)) if lens[j] >= best - self.LOSS_BLOCK_SLACK]
+            left = self.open_threats_left(to_move, [moves[j] for j in near])
+            k = max(near, key=lambda j: (-left[moves[j]], lens[j], P[j]))
         else:
             live = [k for k in range(len(moves)) if not dead[k] and Nc[k] > 0] or list(range(len(moves)))
             q = lambda k: W[k] / max(Nc[k], 1)
@@ -408,6 +414,30 @@ class Search:
         winrates = {m: 0.0 if dead[j] else float((W[j] / Nc[j] + 1) / 2)
                     for j, m in enumerate(moves) if Nc[j] > 0}
         return Result(moves[k], sims, seconds, float(winrate), float(Nc[k] / total), proven, visits, winrates)
+
+    def open_threats_left(self, to_move: int, cands: list[int]) -> dict[int, int]:
+        """cands 의 각 수를 둔 뒤 상대에게 남는 "열린 삼" 자리 수. 열린 삼 자리 = 상대가 두면 5목 자리가 둘 이상
+        생기는 칸 (열린 사 / 사사, 흑이면 금수 제외). 내 돌은 상대 위협을 늘리지 못하므로 지금 판의 자리만 다시 본다"""
+        b, opp = self.board, -to_move
+
+        def is_threat(p: int) -> bool:
+            if b[p] != 0:
+                return False
+            b[p] = opp
+            ok = len(rules.win_points(b, opp)) >= 2 and not (opp == BLACK and rules.is_forbidden(b, p % N, p // N))
+            b[p] = 0
+            return ok
+
+        threats = [p for p in range(N * N) if is_threat(p)]
+        out = {}
+        for m in cands:
+            if not threats:
+                out[m] = 0
+                continue
+            b[m] = to_move
+            out[m] = sum(is_threat(p) for p in threats)
+            b[m] = 0
+        return out
 
     def any_legal(self, to_move: int) -> int:
         """확정 패배 등으로 후보가 없을 때: 모델 1순위 합법 수"""
