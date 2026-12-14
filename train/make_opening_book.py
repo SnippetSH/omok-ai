@@ -113,7 +113,10 @@ def main() -> None:
     p.add_argument("--workers", type=int, default=20)
     p.add_argument("--rapfi-threads", type=int, default=1)
     p.add_argument("--rapfi", default=None, help="Rapfi 실행 파일 (기본: scratch/rapfi-engine 의 이 OS 용)")
-    a = p.parse_args()
+    # argparse 는 "-2,-2" 같은 값을 옵션으로 읽는다 → 앞에 공백을 붙여 값으로 넘긴다 (int() 는 공백을 무시)
+    argv = [" " + t if t.startswith("-") and "," in t and t.replace("-", "").replace(",", "").isdigit() else t
+            for t in sys.argv[1:]]
+    a = p.parse_args(argv)
 
     out = Path(a.out)
     out.parent.mkdir(parents=True, exist_ok=True)
