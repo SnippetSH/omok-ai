@@ -9,6 +9,8 @@
 
 파일 (json): {"config": {"side": "black" | "white", ...}, "positions": {키: {"move": 표준형 좌표의 칸 번호, "eval": Rapfi Eval (둘 차례 기준),
 "to_move": "black" | "white", ...}}}  (config 에 side 가 없으면 흑 북)
+항목에는 "alts": [같은 판의 다른 수...] 와 "weights": [move, alts 순서대로 뽑힐 비중 (0 이상)...] 가 더 있을 수 있다.
+weights 는 make_opening_book.py 가 쓰지 않는다 (북을 읽은 쪽이 메모리에서 붙인다). 없으면 모두 같은 확률, 0 이면 그 수는 안 둔다.
 키 = "흑 칸 번호들(쉼표)/백 칸 번호들(쉼표)", 칸 번호 = y * 15 + x.
 """
 from __future__ import annotations
@@ -67,6 +69,15 @@ def canonical_all(moves: list[int]) -> tuple[str, list[int]]:
     return f"{','.join(map(str, b))}/{','.join(map(str, w))}", [t for k, t in keys if k == best]
 
 
+def entry_choices(e: dict, place) -> dict:
+    """항목의 수 (move, alts) 를 place 로 실제 좌표로 옮긴 {"choices": [...], "weights": [...] | None}.
+    place 가 None 을 주는 수와 비중이 0 인 수는 비중과 함께 뺀다. 항목에 weights 가 없으면 None"""
+    moves, weights = [e["move"], *e.get("alts", [])], e.get("weights")
+    pairs = [(place(m), w) for m, w in zip(moves, [1] * len(moves) if weights is None else weights, strict=True) if w > 0]
+    pairs = [(m, w) for m, w in pairs if m is not None]
+    return {"choices": [m for m, _ in pairs], "weights": None if weights is None else [w for _, w in pairs]}
+
+
 class OpeningBook:
     def __init__(self, positions: dict[str, dict], config: dict | None = None) -> None:
         self.positions = positions
@@ -90,8 +101,9 @@ class OpeningBook:
         return cls(positions, configs[0] if len(configs) == 1 else {"books": configs})
 
     def lookup(self, moves: list[int], rng=None) -> dict | None:
-        """이 수순의 판이 북에 있으면 {"move": 실제 좌표의 칸 번호, "choices": [move, 대안 수...], "eval": ..., "shift": (dx, dy)},
-        없으면 None. 대안 수 (alts) 는 백 북의 첫 수처럼 같은 판에서 북이 펼쳐 둔 다른 수 (엔진이 무작위로 고른다).
+        """이 수순의 판이 북에 있으면 {"move": 실제 좌표의 칸 번호, "choices": [move, 대안 수...], "weights": [...] | None,
+        "eval": ..., "shift": (dx, dy)}, 없으면 None. 대안 수 (alts) 는 백 북의 첫 수처럼 같은 판에서 북이 펼쳐 둔 다른 수
+        (엔진이 무작위로 고른다). weights 는 choices 와 짝이 맞는 비중이고 (합은 1 이 아니어도 됨), 비중이 0 인 수는 choices 에 없다.
         그대로 없으면 평행 이동해서 찾는다 (translated_lookup). shift 는 판을 옮긴 양 (그대로 찾았으면 (0, 0)).
         rng (random.Random) 를 주면 대칭인 판에서 같은 판을 만드는 대칭 중 하나를 무작위로 골라 수를 되돌린다
         (예: 천원만 있는 판에서 바로 옆 네 칸 중 하나). 판이 같으니 실력은 그대로이고, 사람과 둘 때 매번 같은 방향이 되지 않게 한다"""
@@ -101,8 +113,7 @@ class OpeningBook:
         t = rng.choice(ts) if rng is not None else ts[0]
         e = self.positions.get(key)
         if e is not None:
-            return {**e, "move": inverse(e["move"], t), "choices": [inverse(m, t) for m in [e["move"], *e.get("alts", [])]],
-                    "shift": (0, 0)}
+            return {**e, "move": inverse(e["move"], t), **entry_choices(e, lambda m: inverse(m, t)), "shift": (0, 0)}
         return self.translated_lookup(moves, rng)
 
     # 평행 이동 조회의 가장자리 조건: 돌 (과 북의 수) 마다, 네 방향 각각 실제 판에서 벽까지의 거리가
@@ -138,17 +149,17 @@ class OpeningBook:
             e = self.positions.get(key)
             if e is None:
                 continue
-            m = inverse(e["move"], t)
-            x, y = m % N - dx, m // N - dy
-            if not (0 <= x < N and 0 <= y < N and safe(x, y, dx, dy)):
+
+            def place(p: int) -> int | None:
+                """북의 수를 실제 판의 칸으로. 판 밖이거나 가장자리 조건을 못 맞추면 None"""
+                m = inverse(p, t)
+                x, y = m % N - dx, m // N - dy
+                return y * N + x if 0 <= x < N and 0 <= y < N and safe(x, y, dx, dy) else None
+
+            move = place(e["move"])
+            if move is None:
                 continue
-            choices = []
-            for c_ in [e["move"], *e.get("alts", [])]:
-                cm = inverse(c_, t)
-                cx, cy = cm % N - dx, cm // N - dy
-                if 0 <= cx < N and 0 <= cy < N and safe(cx, cy, dx, dy):
-                    choices.append(cy * N + cx)
-            return {**e, "move": y * N + x, "choices": choices, "shift": (dx, dy)}
+            return {**e, "move": move, **entry_choices(e, place), "shift": (dx, dy)}
         return None
 
     def __len__(self) -> int:

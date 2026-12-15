@@ -337,11 +337,21 @@ class AI:
         ranked, p = self.legal_by_model(game)
         if self.book is not None and game.to_move in self.book_sides:
             e = self.book.lookup(game.moves, self.rng)  # 대칭인 판은 같은 판이 되는 방향 중 무작위
-            choices = [m for m in (e["choices"] if e is not None else []) if m in ranked]
-            if choices:
-                e["move"] = self.rng.choice(choices) if len(choices) > 1 else choices[0]
+            keep = [i for i, m in enumerate(e["choices"]) if m in ranked] if e is not None else []
+            if keep:
+                choices = [e["choices"][i] for i in keep]
+                weights = [e["weights"][i] for i in keep] if e["weights"] is not None else None  # 없으면 모두 같은 확률
+                alt = ""
+                if len(choices) == 1:
+                    e["move"] = choices[0]
+                elif weights is None:
+                    e["move"] = self.rng.choice(choices)
+                    alt = f", 북의 수 {len(choices)}개 중 무작위"
+                else:
+                    e["move"] = self.rng.choices(choices, weights=weights)[0]
+                    share = weights[choices.index(e["move"])] / sum(weights)
+                    alt = f", 북의 수 {len(choices)}개 중 {share * 100:.0f}%"
                 shift = f", 판을 ({e['shift'][0]:+}, {e['shift'][1]:+}) 옮겨 찾음" if e["shift"] != (0, 0) else ""
-                alt = f", 북의 수 {len(choices)}개 중 무작위" if len(choices) > 1 else ""
                 self.last_reason = f"오프닝 북 (Rapfi 평가 {e['eval']}, 둘 차례 기준{shift}{alt})"
                 return e["move"]
         mcts = self.use_mcts and self.search is not None
